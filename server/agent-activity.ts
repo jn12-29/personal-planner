@@ -4,6 +4,8 @@ import type { AgentActivity, CommandResult } from "../shared/model.ts";
 import { semantic, undoLifetime } from "./commands.ts";
 import type { MutationLog } from "./mutation.ts";
 import { pageSize } from "./queries.ts";
+import { recordHeading } from "../shared/model.ts";
+import { recordSemantic } from "./records.ts";
 
 export function agentActivity(db: DatabaseSync, offset: number) {
   const since = new Date(Date.now() - undoLifetime).toISOString();
@@ -29,15 +31,29 @@ export function agentActivity(db: DatabaseSync, offset: number) {
         at: String(row.created_at),
         ...agent!,
         undoable: !!row.undoable,
-        items: log.items
-          .filter(
-            ([, { before, after }]) =>
-              !isDeepStrictEqual(semantic(before), semantic(after)),
-          )
-          .map(([id, { before, after }]) => ({
-            id,
-            title: (after ?? before)!.title,
-          })),
+        items: [
+          ...log.items
+            .filter(
+              ([, { before, after }]) =>
+                !isDeepStrictEqual(semantic(before), semantic(after)),
+            )
+            .map(([id, { before, after }]) => ({
+              id,
+              title: (after ?? before)!.title,
+            })),
+          ...(log.records ?? [])
+            .filter(
+              ([, delta]) =>
+                !isDeepStrictEqual(
+                  recordSemantic(delta.before),
+                  recordSemantic(delta.after),
+                ),
+            )
+            .map(([id, delta]) => ({
+              id,
+              title: recordHeading((delta.after ?? delta.before)!.body),
+            })),
+        ],
       };
     });
   return { rows, total };

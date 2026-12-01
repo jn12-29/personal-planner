@@ -46,6 +46,9 @@ import {
 import { Rows, dateDragType, taskDragType } from "./components/row.tsx";
 import { attentionRows, eventsFor, reminders } from "./selectors.ts";
 import { useResource } from "./resource.ts";
+import { InboxRecords, Records } from "./components/records.tsx";
+import { Timeline } from "./components/timeline.tsx";
+import { BranchFilter } from "./components/branch-filter.tsx";
 
 export interface RowOptions {
   path?: string;
@@ -97,6 +100,9 @@ export function Plan({
   setLater,
   move,
   inboxOnly,
+  recordCount,
+  timezone,
+  openRecord,
 }: {
   items: ReadonlyMap<string, Item>;
   today: string;
@@ -106,6 +112,9 @@ export function Plan({
   setLater: (show: boolean) => void;
   move: (id: string, attention: Attention) => void;
   inboxOnly?: boolean;
+  recordCount: number;
+  timezone: string;
+  openRecord: (id: string) => void;
 }) {
   const [added, setAdded] = useState<Attention | null>(null);
   const [folded, setFolded] = useState<Attention[]>(() => {
@@ -197,14 +206,21 @@ export function Plan({
     <>
       <Capture global />
       {inboxOnly ? (
-        group("inbox", "暂无待整理事项。新想法随时记。")
+        <InboxRecords
+          timezone={timezone}
+          open={openRecord}
+          legacy={group(
+            "inbox",
+            recordCount ? "暂无待整理事项。" : "暂无待整理事项。新想法随时记。",
+          )}
+        />
       ) : (
         <>
-          {!!incoming.length && (
+          {incoming.length + recordCount > 0 && (
             <button type="button" className="inbox-entry" onClick={inbox}>
               <NotebookPen />
               <span>{labels.inbox}</span>
-              <strong>{incoming.length} 项</strong>待整理
+              <strong>{incoming.length + recordCount} 项</strong>待整理
               <ChevronRight />
             </button>
           )}
@@ -379,13 +395,36 @@ export function Schedule({
   today,
   row,
   changeDate,
+  mobile,
+  timelineOpen,
+  timelineEdit,
 }: {
   items: ReadonlyMap<string, Item>;
   today: string;
   row: RenderRow;
   changeDate: (item: Item, key: DateField, date: string) => void;
+  mobile: boolean;
+  timelineOpen: (item: Item) => void;
+  timelineEdit: (item: Item, field: DateField) => void;
 }) {
-  const [mode, setMode] = useState<"list" | "month">("list");
+  const [mode, setMode] = useState<"timeline" | "list" | "month">(() => {
+    try {
+      const preference = localStorage.getItem("planner-schedule-mode");
+      return preference === "list" || preference === "month"
+        ? preference
+        : "timeline";
+    } catch {
+      return "timeline";
+    }
+  });
+  const [scale, setScale] = useState<7 | 30>(7);
+  useEffect(() => {
+    try {
+      localStorage.setItem("planner-schedule-mode", mode);
+    } catch {
+      /* The view remains usable without persistence. */
+    }
+  }, [mode]);
   const [selected, select] = useState(today);
   const previousToday = useRef(today);
   useEffect(() => {
@@ -443,6 +482,7 @@ export function Schedule({
       <div className="view-tools">
         <Segmented
           options={[
+            ["timeline", "时间线"],
             ["list", "列表"],
             ["month", "月览"],
           ]}
@@ -450,6 +490,17 @@ export function Schedule({
           change={setMode}
           name="日程显示方式"
         />
+        {mode === "timeline" && (
+          <Segmented
+            name="时间线尺度"
+            options={[
+              ["7", "7 日"],
+              ["30", "30 日"],
+            ]}
+            active={String(scale) as "7" | "30"}
+            change={(value) => setScale(value === "7" ? 7 : 30)}
+          />
+        )}
         <div className="date-nav">
           <button
             className="icon-button"
@@ -458,7 +509,7 @@ export function Schedule({
               select(
                 mode === "month"
                   ? addMonths(selected, -1)
-                  : addDays(selected, -1),
+                  : addDays(selected, mode === "timeline" ? -scale : -1),
               )
             }
           >
@@ -476,7 +527,7 @@ export function Schedule({
               select(
                 mode === "month"
                   ? addMonths(selected, 1)
-                  : addDays(selected, 1),
+                  : addDays(selected, mode === "timeline" ? scale : 1),
               )
             }
           >
@@ -487,7 +538,17 @@ export function Schedule({
           </button>
         </div>
       </div>
-      {mode === "month" ? (
+      {mode === "timeline" ? (
+        <Timeline
+          items={items}
+          today={today}
+          start={selected}
+          span={scale}
+          mobile={mobile}
+          open={timelineOpen}
+          edit={timelineEdit}
+        />
+      ) : mode === "month" ? (
         <>
           <div className="calendar">
             {["一", "二", "三", "四", "五", "六", "日"].map((day) => (
@@ -738,6 +799,7 @@ export function History({
   emptyTrash,
   undoAgent,
   pendingAgentUndos,
+  openRecord,
 }: {
   revision: number;
   timezone: string;
@@ -746,12 +808,15 @@ export function History({
   emptyTrash: (count: number) => void;
   undoAgent: (id: string) => void;
   pendingAgentUndos: ReadonlySet<string>;
+  openRecord: (id: string) => void;
 }) {
-  const [scope, setScope] = useState<HistoryScope | "agent">("done");
+  const [scope, setScope] = useState<HistoryScope | "agent" | "recordsTrash">(
+    "done",
+  );
   const [days, setDays] = useState("0");
   const [offset, setOffset] = useState(0);
   const state = useResource<Results>(
-    scope === "agent"
+    scope === "agent" || scope === "recordsTrash"
       ? null
       : "/history?scope=" + scope + "&days=" + days + "&offset=" + offset,
     revision,
@@ -774,6 +839,7 @@ export function History({
             ["done", "已完成"],
             ["cancelled", "已取消"],
             ["trash", "回收站"],
+            ["recordsTrash", "已删除记录"],
             ["agent", "Agent 活动"],
           ]}
           active={scope}
@@ -787,7 +853,9 @@ export function History({
           回顾最近 7 天
         </button>
       </div>
-      {scope === "agent" ? (
+      {scope === "recordsTrash" ? (
+        <Records scope="trash" timezone={timezone} open={openRecord} />
+      ) : scope === "agent" ? (
         <AgentHistory
           revision={revision}
           timezone={timezone}
@@ -867,18 +935,39 @@ export function Review({
   row,
   back,
   inbox,
+  items,
+  openRecord,
+  timezone,
 }: {
   revision: number;
   row: RenderRow;
   back: () => void;
   inbox: () => void;
+  items: ReadonlyMap<string, Item>;
+  openRecord: (id: string) => void;
+  timezone: string;
 }) {
   const [days, setDays] = useState("7");
+  const [range, setRange] = useState({ from: "", to: "", item: "" });
+  const [offset, setOffset] = useState(0);
+  const query = new URLSearchParams({
+    days,
+    limit: "50",
+    offset: String(offset),
+  });
+  for (const [key, value] of Object.entries(range))
+    if (value) query.set(key, value);
   const state = useResource<{
     rows: ResultRow[];
     stale: ResultRow[];
     inbox: number;
-  }>("/review?days=" + days, revision);
+    total: number;
+    pending: ResultRow[];
+    records: {
+      rows: import("../shared/records.ts").PlannerRecord[];
+      total: number;
+    };
+  }>("/review?" + query, revision);
   const groups = Map.groupBy(
     state.data?.rows ?? [],
     (result) => result.path.split(" / ")[0] || "无上级事项",
@@ -896,8 +985,43 @@ export function Review({
             ["30", "最近 30 日"],
           ]}
           active={days}
-          change={setDays}
+          change={(value) => {
+            setDays(value);
+            setOffset(0);
+          }}
           name="复盘时间范围"
+        />
+      </div>
+      <div className="record-filters">
+        <label>
+          起日
+          <input
+            type="date"
+            value={range.from}
+            onChange={(e) => {
+              setRange({ ...range, from: e.target.value });
+              setOffset(0);
+            }}
+          />
+        </label>
+        <label>
+          止日
+          <input
+            type="date"
+            value={range.to}
+            onChange={(e) => {
+              setRange({ ...range, to: e.target.value });
+              setOffset(0);
+            }}
+          />
+        </label>
+        <BranchFilter
+          items={items}
+          value={range.item}
+          change={(item) => {
+            setRange({ ...range, item });
+            setOffset(0);
+          }}
         />
       </div>
       {state.error && (
@@ -929,6 +1053,39 @@ export function Review({
               )}
             </Rows>
           </Section>
+          {state.data.records.rows.length > 0 && (
+            <Section title="期间记录" count={state.data.records.rows.length}>
+              {state.data.records.rows.map((record) => (
+                <button
+                  className="record-row"
+                  key={record.id}
+                  onClick={() => openRecord(record.id)}
+                >
+                  <span>{record.body.trim().split("\n")[0].slice(0, 120)}</span>
+                  <span className="record-meta">
+                    录入 {localDay(new Date(record.createdAt), timezone)}
+                    {record.occurredOn && " · 发生 " + record.occurredOn}
+                    {record.source === "agent" && " · Agent"}
+                  </span>
+                </button>
+              ))}
+            </Section>
+          )}
+          {!!state.data.pending.length && (
+            <details className="timeline-aux">
+              <summary>仍待处理</summary>
+              <Rows>
+                {state.data.pending.map(({ item, path }) =>
+                  row(item, { path }),
+                )}
+              </Rows>
+            </details>
+          )}
+          <Pagination
+            offset={offset}
+            total={Math.max(state.data.total, state.data.records.total)}
+            onChange={setOffset}
+          />
           <button className="inbox-entry" onClick={inbox}>
             <NotebookPen />
             <span>{labels.inbox}</span>
@@ -946,12 +1103,14 @@ export function SettingsView({
   mode,
   version,
   pending,
+  agentInfo,
 }: {
   theme: "system" | "light" | "dark";
   timezone: string;
   mode: string;
   version: string;
   pending: number;
+  agentInfo?: ReactNode;
 }) {
   const status = useResource<BackupStatus>("/backup");
   const [busy, setBusy] = useState(false);
@@ -963,6 +1122,7 @@ export function SettingsView({
 
   return (
     <div className="settings">
+      {agentInfo}
       <section>
         <h2>外观</h2>
         <label className="setting-row">

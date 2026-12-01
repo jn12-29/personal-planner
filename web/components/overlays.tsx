@@ -1,3 +1,4 @@
+import { recordHeading } from "../../shared/model.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import type { Payload } from "../../shared/commands.ts";
@@ -8,37 +9,62 @@ import {
   type ResultRow,
   type SearchScope,
 } from "../../shared/model.ts";
+import type { PlannerRecord } from "../../shared/records.ts";
+import { localDay } from "../../shared/dates.ts";
 import { Modal, Segmented } from "./primitives.tsx";
 import { useResource } from "../resource.ts";
 import { workspace, type Pending } from "../workspace.ts";
+import { BranchFilter } from "./branch-filter.tsx";
 
 export function SearchPanel({
   close,
   open,
   finish,
   revision,
+  openRecord,
+  timezone,
 }: {
   close: () => void;
   open: (item: Item) => void;
   finish: (item: Item, kind: "complete" | "restore") => void;
   revision: number;
+  timezone: string;
+  openRecord: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("active");
   const [index, setIndex] = useState(0);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
+  const [type, setType] = useState<"all" | "item" | "record">("all");
+  const [filter, setFilter] = useState({ from: "", to: "", item: "" });
   const results = useRef<HTMLDivElement>(null);
-  const qs = new URLSearchParams({ q: query, scope, offset: String(offset) });
-  const search = useResource<{ rows: ResultRow[]; total: number }>(
-    "/search?" + qs,
-    revision,
-    150,
-  );
+  const qs = new URLSearchParams({
+    q: query,
+    scope,
+    offset: String(offset),
+    type,
+  });
+  for (const [key, value] of Object.entries(filter))
+    if (value) qs.set(key, value);
+  const search = useResource<{
+    rows: ResultRow[];
+    total: number;
+    records?: { rows: (PlannerRecord & { excerpt: string })[]; total: number };
+  }>("/search?" + qs, revision, 150);
   const rows = search.data?.rows ?? [];
+  const records = search.data?.records?.rows ?? [];
+  const total = Math.max(
+    search.data?.total ?? 0,
+    search.data?.records?.total ?? 0,
+  );
   const pick = (item: Item) => {
     close();
     open(item);
+  };
+  const pickRecord = (id: string) => {
+    close();
+    openRecord(id);
   };
   return (
     <Modal title="搜索事项" close={close}>
@@ -47,7 +73,7 @@ export function SearchPanel({
           <Search />
           <input
             aria-label="搜索"
-            placeholder="搜索标题、备注或所属事项…"
+            placeholder="搜索事项、记录或归属…"
             data-dialog-focus
             value={query}
             onChange={(event) => {
@@ -63,7 +89,7 @@ export function SearchPanel({
                 const next = Math.max(
                   0,
                   Math.min(
-                    rows.length - 1,
+                    rows.length + records.length - 1,
                     index + (event.key === "ArrowDown" ? 1 : -1),
                   ),
                 );
@@ -73,14 +99,33 @@ export function SearchPanel({
                     ".search-result:nth-child(" + (next + 1) + ")",
                   )
                   ?.scrollIntoView({ block: "nearest" });
-              } else if (event.key === "Enter" && rows[index]) {
+              } else if (
+                event.key === "Enter" &&
+                (rows[index] || records[index - rows.length])
+              ) {
                 event.preventDefault();
-                pick(rows[index].item);
+                if (rows[index]) pick(rows[index].item);
+                else pickRecord(records[index - rows.length].id);
               }
             }}
           />
         </label>
         <div className="view-tools">
+          <Segmented
+            options={[
+              ["all", "全部类型"],
+              ["item", "事项"],
+              ["record", "记录"],
+            ]}
+            active={type}
+            name="搜索类型"
+            change={(next) => {
+              setType(next);
+              setIndex(0);
+              setOffset(0);
+              setSelected([]);
+            }}
+          />
           <Segmented
             options={[
               ["active", "活动"],
@@ -112,6 +157,42 @@ export function SearchPanel({
             </button>
           )}
         </div>
+        <details className="search-filters">
+          <summary>日期和主线</summary>
+          <div className="record-filters">
+            <label>
+              起日
+              <input
+                type="date"
+                value={filter.from}
+                onChange={(e) => {
+                  setOffset(0);
+                  setFilter({ ...filter, from: e.target.value });
+                }}
+              />
+            </label>
+            <label>
+              止日
+              <input
+                type="date"
+                value={filter.to}
+                onChange={(e) => {
+                  setOffset(0);
+                  setFilter({ ...filter, to: e.target.value });
+                }}
+              />
+            </label>
+            <BranchFilter
+              items={workspace.snapshot().items}
+              value={filter.item}
+              change={(item) => {
+                setOffset(0);
+                setFilter({ ...filter, item });
+                setIndex(0);
+              }}
+            />
+          </div>
+        </details>
         <div className="search-results" ref={results}>
           {rows.map(({ item, path }, rowIndex) => (
             <div
@@ -142,7 +223,7 @@ export function SearchPanel({
                 <span>
                   {item.title}
                   <small>
-                    {path || labels.attention[item.attention]}
+                    事项 · {path || labels.attention[item.attention]}
                     {!active(item)
                       ? " · " +
                         (item.deletedAt
@@ -165,6 +246,38 @@ export function SearchPanel({
               </button>
             </div>
           ))}
+          {records.map((record, at) => (
+            <div
+              className={
+                "search-result " + (rows.length + at === index ? "current" : "")
+              }
+              key={record.id}
+            >
+              <button
+                type="button"
+                className="search-pick"
+                onClick={() => pickRecord(record.id)}
+              >
+                <span>
+                  {recordHeading(record.body)}
+                  <small>
+                    记录 · {localDay(new Date(record.createdAt), timezone)}
+                    {record.links.length > 0 &&
+                      " · " +
+                        record.links
+                          .map(
+                            ({ itemId }) =>
+                              workspace.snapshot().items.get(itemId)?.title,
+                          )
+                          .filter(Boolean)
+                          .join(" / ")}
+                    {" · " + record.excerpt}
+                  </small>
+                </span>
+                <ChevronRight />
+              </button>
+            </div>
+          ))}
         </div>
         {search.loading && (
           <p className="muted" role="status">
@@ -176,9 +289,9 @@ export function SearchPanel({
             搜索未完成。重试
           </button>
         )}
-        {search.data && !rows.length && (
+        {search.data && !rows.length && !records.length && (
           <p className="muted">
-            没有找到相关事项。
+            没有找到相关内容。
             {query && (
               <button className="text-button" onClick={() => setQuery("")}>
                 清除筛选
@@ -186,7 +299,7 @@ export function SearchPanel({
             )}
           </p>
         )}
-        {!!search.data && (offset > 0 || offset + 50 < search.data.total) && (
+        {!!search.data && (offset > 0 || offset + 50 < total) && (
           <div className="pagination">
             <button
               className="button quiet"
@@ -200,7 +313,7 @@ export function SearchPanel({
             </button>
             <button
               className="button quiet"
-              disabled={offset + 50 >= search.data.total}
+              disabled={offset + 50 >= total}
               onClick={() => {
                 setIndex(0);
                 setOffset(offset + 50);
@@ -280,6 +393,11 @@ function draftText(payload: Payload) {
     return Object.values(payload.fields)
       .filter((value) => value != null)
       .join("\n");
+  if (payload.kind === "recordCreate") return payload.body;
+  if (payload.kind === "recordUpdate")
+    return String(
+      payload.fields.body ?? payload.fields.occurredOn ?? "更新记录",
+    );
   return "";
 }
 
@@ -309,6 +427,49 @@ export function SyncPanel({
             <section className="sync-entry" key={entry.id}>
               <h3>{text ? text.split("\n")[0].slice(0, 100) : "待同步操作"}</h3>
               <p>{issue?.message ?? "已保存在此设备，等待同步。"}</p>
+              {issue?.recordConflict && payload.kind === "recordUpdate" && (
+                <div>
+                  <dl>
+                    <dt>本机内容</dt>
+                    <dd>{text}</dd>
+                    <dt>服务器内容</dt>
+                    <dd>
+                      {Object.values(issue.recordConflict.fields)
+                        .map(String)
+                        .join("\n")}
+                    </dd>
+                  </dl>
+                  <button
+                    className="button primary"
+                    onClick={() =>
+                      void workspace.retry(entry, {
+                        ...payload,
+                        base: {
+                          ...payload.base,
+                          ...issue.recordConflict!.fields,
+                        },
+                      })
+                    }
+                  >
+                    保留本机内容
+                  </button>
+                  <button
+                    className="button quiet"
+                    onClick={() => {
+                      const fields = Object.fromEntries(
+                        Object.entries(payload.fields).filter(
+                          ([key]) => !(key in issue.recordConflict!.fields),
+                        ),
+                      );
+                      if (Object.keys(fields).length)
+                        void workspace.retry(entry, { ...payload, fields });
+                      else void workspace.discard(entry);
+                    }}
+                  >
+                    使用服务器内容
+                  </button>
+                </div>
+              )}
               {issueFields && payload.kind === "update" && (
                 <>
                   <dl>

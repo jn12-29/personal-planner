@@ -17,6 +17,7 @@ import {
 import { validDate, validTimezone } from "../shared/dates.ts";
 import {
   integrity,
+  head,
   items,
   migrate,
   schemaVersion,
@@ -26,12 +27,15 @@ import {
 import { Mutation } from "./mutation.ts";
 import { allRecords } from "./records.ts";
 import { recordSchema, type PlannerRecord } from "../shared/records.ts";
+import { allChangeSets, writeChangeSet } from "./change-sets.ts";
+import { changeSetSchema, type ChangeSet } from "../shared/change-sets.ts";
 
 export const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
 export function exportJson(db: DatabaseSync) {
   const data = {
+    revision: head(db).revision,
     settings: settings(db),
     items: items(db, "1 ORDER BY id"),
     series: db
@@ -39,6 +43,7 @@ export function exportJson(db: DatabaseSync) {
       .all()
       .map((row) => JSON.parse(String(row.body))),
     records: allRecords(db),
+    changeSets: allChangeSets(db),
   };
   return (
     JSON.stringify(
@@ -155,7 +160,21 @@ export function exportMarkdown(db: DatabaseSync) {
           record.body +
           "\n\n",
       )
-      .join("")
+      .join("") +
+    "\n## 变更文件\n\n" +
+    allChangeSets(db)
+      .map(
+        (set) =>
+          "- " +
+          escape(set.file.title) +
+          " · " +
+          set.state +
+          (set.execution
+            ? " · 已应用 " + set.execution.groups.length + " 组"
+            : ""),
+      )
+      .join("\n") +
+    "\n"
   );
 }
 
@@ -212,6 +231,7 @@ const headerSchema = z.strictObject({
   data: z.unknown(),
 });
 const dataSchema = z.strictObject({
+  revision: z.number().int().nonnegative().optional(),
   settings: z.strictObject({
     timezone: z.string().refine(validTimezone).nullable(),
     theme: z.enum(["system", "light", "dark"]),
@@ -219,6 +239,7 @@ const dataSchema = z.strictObject({
   items: z.array(itemSchema),
   series: z.array(seriesSchema),
   records: z.array(recordSchema).default([]),
+  changeSets: z.array(changeSetSchema).default([]),
 });
 
 export function importJson(db: DatabaseSync, input: string) {
@@ -230,6 +251,8 @@ export function importJson(db: DatabaseSync, input: string) {
     items: Item[];
     series: Series[];
     records: PlannerRecord[];
+    changeSets: ChangeSet[];
+    revision?: number;
   } = dataSchema.parse(envelope.data);
   if (
     new Set(content.items.map((item) => item.id)).size !==
@@ -237,7 +260,10 @@ export function importJson(db: DatabaseSync, input: string) {
     new Set(content.series.map((rule) => rule.id)).size !==
       content.series.length ||
     new Set(content.records.map((record) => record.id)).size !==
-      content.records.length
+      content.records.length ||
+    new Set(content.changeSets.map((set) => set.file.id)).size !==
+      content.changeSets.length ||
+    content.changeSets.filter((set) => set.state === "open").length > 1
   ) {
     throw new Error("Export contains duplicate IDs.");
   }
@@ -246,9 +272,18 @@ export function importJson(db: DatabaseSync, input: string) {
     const mutation = new Mutation(db, 0, new Date().toISOString());
     mutation.setPreferences(content.settings);
     for (const series of content.series) mutation.putSeries(series.id, series);
-    for (const item of content.items) mutation.put(item, false);
+    for (const item of content.items) mutation.put(item, false, true);
     for (const record of content.records)
       mutation.putRecord(record.id, record, false);
+    for (const set of content.changeSets) writeChangeSet(db, set);
+    const revision = content.items.reduce(
+      (max, item) => Math.max(max, item.revision),
+      content.records.reduce(
+        (max, record) => Math.max(max, record.revision),
+        content.revision ?? 0,
+      ),
+    );
+    db.prepare("UPDATE meta SET revision=? WHERE id=1").run(revision);
     mutation.assertInvariants();
     integrity(db);
   });

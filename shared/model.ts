@@ -63,6 +63,7 @@ export interface Patch {
   childCounts?: Record<string, ChildCount>;
   records?: PlannerRecord[];
   removedRecords?: string[];
+  inboxRecords?: number;
 }
 
 export interface ChildCount {
@@ -81,6 +82,7 @@ export interface Bootstrap extends Head {
   settings: WorkspaceSettings;
   mode: "development" | "production";
   version: string;
+  inboxRecords?: number;
 }
 
 export type Changes =
@@ -110,6 +112,8 @@ export interface CommandError {
   invalid?: { id: string; title: string; message: string }[];
   count?: number;
   actionIndex?: number;
+  groupId?: string;
+  field?: string;
   recordConflict?: {
     id: string;
     revision: number;
@@ -199,3 +203,6 @@ export function uuid(): string {
     hex.slice(20),
   ].join("-");
 }
+
+export const recordHeading = (body: string) =>
+  Array.from(body.trim().split(/\r?\n/, 1)[0]).slice(0, 96).join("");

@@ -60,7 +60,7 @@ test("A17 — HTTPS shell cold offline, capture, reconnect and no API cache", as
     await expect(
       page.getByText("暂时无法连接。未同步的修改已保存在此设备。"),
     ).toBeVisible();
-    const capture = page.getByRole("textbox", { name: "快速记录事项" });
+    const capture = page.getByRole("textbox", { name: "快速记录" });
     await capture.fill("HTTPS 冷启动的离线记录");
     await capture.press("Enter");
     await expect(capture).toHaveValue("");
@@ -69,9 +69,9 @@ test("A17 — HTTPS shell cold offline, capture, reconnect and no API cache", as
       .poll(() =>
         page.evaluate(async () => {
           const response = await fetch(
-            "/api/search?q=" + encodeURIComponent("冷启动"),
+            "/api/search?type=record&q=" + encodeURIComponent("冷启动"),
           );
-          return (await response.json()).total;
+          return (await response.json()).records.total;
         }),
       )
       .toBe(1);

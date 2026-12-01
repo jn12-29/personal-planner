@@ -3,8 +3,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { Mutation } from "../server/mutation.ts";
 import { migrate, transaction } from "../server/db.ts";
 import type { Item } from "../shared/model.ts";
+import { writeRecord } from "../server/records.ts";
 
-export function seed(db: DatabaseSync, activeRows = 5_000, endedRows = 1_000) {
+export function seed(
+  db: DatabaseSync,
+  activeRows = 5_000,
+  endedRows = 1_000,
+  recordRows = 0,
+) {
   migrate(db);
   const time = new Date().toISOString();
   const roots = Array.from({ length: 6 }, randomUUID);
@@ -53,6 +59,28 @@ export function seed(db: DatabaseSync, activeRows = 5_000, endedRows = 1_000) {
           i < 106 ? "now" : i < 150 ? "next" : i < 200 ? "inbox" : "none",
         ),
       );
+    }
+    for (let i = 0; i < recordRows; i++) {
+      const createdAt = new Date(+new Date(time) - i * 3_600_000).toISOString();
+      writeRecord(db, {
+        id: randomUUID(),
+        body:
+          `基准记录 ${i}\n\n` +
+          (i % 10
+            ? "日常记录"
+            : "Long Markdown。列出变量 XY。\n".repeat(600) +
+              "\n末尾核验 50% + Measurement"),
+        triaged: i >= 150,
+        source: "user",
+        occurredOn: null,
+        reviewPeriod: null,
+        refs: [],
+        links: [{ itemId: roots[i % roots.length], role: "related" }],
+        createdAt,
+        updatedAt: createdAt,
+        deletedAt: null,
+        revision: 1,
+      });
     }
     db.exec("UPDATE meta SET revision = 1");
   });

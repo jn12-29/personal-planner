@@ -148,6 +148,91 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.ok(
       (await run(executable, ["memory"], cliOptions)).stdout.includes(recordId),
     );
+    const before = await cli("workspace", "active", "--limit", "1");
+    const file = {
+      format: "personal-planner.changes",
+      version: 1,
+      id: randomUUID(),
+      epoch: before.epoch,
+      baseRevision: before.revision,
+      title: "Draft from an independent machine",
+      groups: [
+        {
+          id: randomUUID(),
+          title: "Add follow-up",
+          actions: [
+            { kind: "create", id: randomUUID(), title: "Follow-up suggestion" },
+          ],
+        },
+      ],
+    };
+    const draftFile = join(storage.directory, "change.json");
+    await writeFile(draftFile, JSON.stringify(file));
+    const staged = await cli("changes", "load", draftFile);
+    assert.equal(staged.state, "open");
+    assert.equal(
+      (await cli("workspace", "active", "--limit", "1")).revision,
+      before.revision,
+    );
+    await writeFile(
+      join(storage.directory, "invalid.json"),
+      Buffer.from([0xff, 0xfe]),
+    );
+    await assert.rejects(
+      run(
+        executable,
+        ["changes", "load", "invalid.json", "--replace"],
+        cliOptions,
+      ),
+      { code: 2 },
+    );
+    assert.equal((await cli("changes", "show")).file.id, file.id);
+    const draft = await fetch(
+      origin + "/api/agent/v1/changes/" + file.id + "/draft",
+      {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...staged.draft,
+          edits: [
+            {
+              groupId: file.groups[0].id,
+              action: 0,
+              key: "title",
+              value: "Title confirmed in browser",
+            },
+          ],
+        }),
+      },
+    );
+    assert.equal(draft.status, 200);
+    assert.equal(
+      (await cli("changes", "show")).groups[0].final[0].title,
+      "Title confirmed in browser",
+    );
+    const preview = await cli("changes", "preview", file.id, "--all");
+    assert.equal(preview.patch.items[0].title, "Title confirmed in browser");
+    assert.equal(preview.identity.draftRevision, 1);
+    await assert.rejects(
+      run(executable, ["changes", "apply", file.id], cliOptions),
+      { code: 2 },
+    );
+    const selectionPath = join(storage.directory, "selection.json");
+    await writeFile(selectionPath, JSON.stringify(preview.identity));
+    const executed = await cli(
+      "changes",
+      "apply",
+      file.id,
+      "--file",
+      selectionPath,
+    );
+    assert.equal(executed.patch.items[0].title, "Title confirmed in browser");
+    assert.deepEqual(
+      await cli("changes", "apply", file.id, "--file", selectionPath),
+      executed,
+    );
+    await cli("undo", executed.undoId);
+    assert.equal((await cli("changes", "show", file.id)).state, "undone");
 
     await host.stop();
     host = await serve({ ...config, allowedIps: ["100.64.0.2"] }, options);

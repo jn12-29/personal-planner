@@ -78,13 +78,18 @@ export interface DateEvent {
   date: string;
   fields: DateField[];
 }
-export function eventsFor(items: ReadonlyMap<string, Item>) {
+export function eventsFor(
+  items: ReadonlyMap<string, Item>,
+  includeWaitingPlan = false,
+) {
   const dates = new Map<string, Map<string, DateEvent>>();
   for (const item of items.values()) {
     if (!active(item)) continue;
     const fields: DateField[] =
       item.lifecycle === "waiting"
-        ? ["dueDate", "followupDate"]
+        ? includeWaitingPlan
+          ? ["dueDate", "plannedDate", "followupDate"]
+          : ["dueDate", "followupDate"]
         : ["dueDate", "plannedDate"];
     for (const field of fields) {
       const date = item[field];

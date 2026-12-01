@@ -38,6 +38,7 @@ interface LocalDatabase extends DBSchema {
 interface WorkspaceView {
   items: ReadonlyMap<string, Item>;
   childCounts: Record<string, ChildCount>;
+  inboxRecords: number;
   pending: Pending[];
   syncing: ReadonlySet<string>;
   settings: WorkspaceSettings;
@@ -154,6 +155,7 @@ class Workspace {
   private current: WorkspaceView = {
     items: new Map(),
     childCounts: {},
+    inboxRecords: 0,
     pending: [],
     syncing: new Set(),
     mode: "development",
@@ -289,6 +291,7 @@ class Workspace {
         version: loaded.version,
         mode: loaded.mode,
         childCounts: loaded.childCounts,
+        inboxRecords: loaded.inboxRecords ?? 0,
       });
     } catch (error) {
       if (error instanceof RequestError && error.status === 403) {
@@ -312,6 +315,7 @@ class Workspace {
       epoch: head.epoch,
       revision: head.revision,
       settings: patch.settings ?? this.current.settings,
+      inboxRecords: patch.inboxRecords ?? this.current.inboxRecords,
       status: "ready",
       childCounts: patch.childCounts
         ? { ...this.current.childCounts, ...patch.childCounts }

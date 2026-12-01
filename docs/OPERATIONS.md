@@ -25,6 +25,8 @@ npm start
 
 HTTP Tailnet 使用 IndexedDB 保留确认前的修改。页面打开后，断网时仍可记录和修改加载过的事项。重连会核对修订版本并同步。浏览器清理或私密模式可能移除本机草稿。
 
+CLI 与网页共用生产地址和白名单。连接方式、变更审阅与撤销见 [Personal Agent 接入](AGENT_GUIDE.md)。
+
 启用 HTTPS 时，在 Tailscale 配置 MagicDNS 和 HTTPS Certificates，再填写 YAML 的 `server.tls.certFile`、`server.tls.keyFile` 及对应 Host。Tailscale 证书的机器域名会出现在公开的 Certificate Transparency 日志中。由部署所有者确认后再签发。浏览器使用 `https://MAGICDNS_NAME:PORT/`，证书由 Node 直接提供。HTTPS 下可安装网页外壳。在外壳已缓存的情况下，冷启动离线可捕获草稿，已同步的业务记录仍由服务器提供。 [Tailscale HTTPS 证书](https://tailscale.com/docs/how-to/set-up-https-certificates)
 
 已安装 LaunchDaemon 时，用 `deploy/macos/renew-certificate.sh MAGICDNS_NAME /absolute/cert.pem /absolute/key.pem` 续签并重载。证书与私钥放在同一本地目录，服务用户拥有读取权限。
@@ -61,7 +63,7 @@ npm run --silent export -- markdown > personal-planner.md
 1. 停止服务和定时备份。
 2. 选择一个含 manifest 的快照目录，或一份由本应用导出的完整 JSON。
 3. 在宿主机用部署用户运行恢复命令。若使用自定义 YAML，将它作为最后一个参数。
-4. 启动服务后检查事项数量、已结束记录、重复规则和关键事项，再重新启用定时备份。
+4. 启动服务后检查事项数量、历史、重复规则、记录关联和待审阅文件，再重新启用定时备份。
 
 ```sh
 npm run restore -- "/absolute/path/to/planner-snapshot-directory"
@@ -73,6 +75,8 @@ npm start
 ### 发布与回滚
 
 先保留当前发布目录和对应 Node 版本。停止当前实例前运行一次备份，记录快照路径。在独立目录检出目标版本，运行 `npm ci`、`npm test`、`npm run build`。用同一份已确认的 YAML 完成切换。应用会在现有库执行 schema 升级前再创建快照。
+
+1.0.0-rc.1 到 1.1.0 增加记录、记录关联与变更审阅表，保留既有任务、历史、顺序和重复数据。原有待整理事项仍显示在随想记。升级前让已打开的页面完成同步。升级后刷新原地址即可沿用该地址已有的本机草稿。生产发布复用当前 Tailnet 配置和端口。
 
 需要回滚时，停止新实例，先备份新版本已产生的数据。用新版本工具恢复切换前的快照，并保留快照原来的 schema，再启动原发布目录的应用。可留存新版本的 JSON 导出或快照，供后续核对升级后新增的数据。
 

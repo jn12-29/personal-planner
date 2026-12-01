@@ -246,6 +246,7 @@ export function Detail({
   actions,
   close,
   syncing,
+  related,
 }: {
   item: Item;
   ancestors: Item[];
@@ -255,6 +256,7 @@ export function Detail({
   actions: RowActions;
   close: () => void;
   syncing: boolean;
+  related?: import("react").ReactNode;
 }) {
   const [preview, setPreview] = useState(false);
   const [date, setDate] = useState<DateField | null>(null);
@@ -500,6 +502,7 @@ export function Detail({
       {!ended && !children.length && (
         <Repetition item={item} actions={actions} />
       )}
+      {related}
       <footer className="detail-footer">
         {!item.deletedAt && (
           <button className="button quiet" onClick={() => actions.copy(item)}>

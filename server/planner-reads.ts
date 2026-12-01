@@ -9,6 +9,8 @@ import { integer } from "./http-json.ts";
 import { details, review, search } from "./queries.ts";
 import { getRecord, recordPage } from "./records.ts";
 import { workspaceContext } from "./workspace-context.ts";
+import { getItem } from "./db.ts";
+import { recordHeading } from "../shared/model.ts";
 
 export function dateQuery(value: unknown) {
   if (value === undefined) return undefined;
@@ -52,7 +54,26 @@ export function plannerReads(db: DatabaseSync) {
     const id = idSchema.safeParse(req.params.id);
     const record = id.success ? getRecord(db, id.data) : null;
     if (!record) throw new PlannerError(404, "NOT_FOUND", "找不到该记录。");
-    res.json(record);
+    res.json({
+      ...record,
+      sources: record.refs.map((ref) => {
+        const source =
+          ref.type === "item" ? getItem(db, ref.id) : getRecord(db, ref.id);
+        const status =
+          !source || source.deletedAt
+            ? "unavailable"
+            : source.revision === ref.revision
+              ? "current"
+              : "edited";
+        return {
+          ...ref,
+          status,
+          title:
+            source &&
+            ("title" in source ? source.title : recordHeading(source.body)),
+        };
+      }),
+    });
   });
   router.get("/records", (req, res) => {
     const scope = req.query.scope ?? "active";
@@ -69,6 +90,7 @@ export function plannerReads(db: DatabaseSync) {
       reject("BAD_QUERY", "记录范围或分页参数无效。");
     res.json(
       recordPage(db, {
+        bodyLimit: 1200,
         scope,
         query: query.trim(),
         itemId: itemId.data,
@@ -103,6 +125,7 @@ export function plannerReads(db: DatabaseSync) {
       kind === "item"
         ? undefined
         : recordPage(db, {
+            bodyLimit: 1200,
             ...filters,
             query: q.trim(),
             scope: scope === "trash" ? "trash" : "active",

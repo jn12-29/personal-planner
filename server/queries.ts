@@ -18,7 +18,7 @@ import {
   items,
   settings,
 } from "./db.ts";
-import { recordPage } from "./records.ts";
+import { inboxRecordCount, recordPage } from "./records.ts";
 
 export const pageSize = 50;
 
@@ -27,7 +27,7 @@ export function branchIds(db: DatabaseSync, id: string) {
     db
       .prepare(
         `WITH RECURSIVE branch(id) AS (
-    SELECT ? UNION ALL SELECT i.id FROM items i JOIN branch b ON i.parent_id = b.id
+    SELECT ? UNION ALL SELECT i.id FROM branch b CROSS JOIN items i ON i.parent_id = b.id
   ) SELECT id FROM branch`,
       )
       .all(id)
@@ -45,6 +45,7 @@ export function bootstrap(
     mode,
     version,
     settings: settings(db),
+    inboxRecords: inboxRecordCount(db),
     items: items(db, activeSql),
     childCounts: childCounts(db),
   };
@@ -68,16 +69,19 @@ export function changes(
   const updated = new Map<string, Item | null>();
   const counts = {};
   let preferences;
+  let inboxRecords: number | undefined;
   for (const row of rows) {
     const { patch } = JSON.parse(String(row.result)) as CommandResult;
     for (const item of patch.items) updated.set(item.id, item);
     for (const id of patch.removed) updated.set(id, null);
     preferences = patch.settings ?? preferences;
+    inboxRecords = patch.inboxRecords ?? inboxRecords;
     Object.assign(counts, patch.childCounts);
   }
   return {
     ...now,
     settings: preferences,
+    inboxRecords,
     childCounts: counts,
     items: [...updated.values()].filter((item): item is Item => !!item),
     removed: [...updated].filter(([, item]) => !item).map(([id]) => id),
@@ -110,6 +114,9 @@ function paths(db: DatabaseSync) {
   }
   return trail;
 }
+
+export const itemTrail = (db: DatabaseSync, parentId: string | null) =>
+  paths(db)(parentId);
 
 export function details(db: DatabaseSync, id: string) {
   const item = getItem(db, id);
@@ -304,6 +311,7 @@ export function review(
     from: start,
     to: end,
     records: recordPage(db, {
+      bodyLimit: 1200,
       from: start,
       to: end,
       itemId: filter.itemId,

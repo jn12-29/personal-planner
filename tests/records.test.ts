@@ -27,7 +27,7 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
     JSON.stringify({ timezone: "Asia/Shanghai", theme: "system" }),
   );
   migrate(db);
-  assert.equal(versionOf(db), 2);
+  assert.equal(versionOf(db), 3);
   assert.equal(head(db).epoch, epoch);
   const { create, send } = scenario(db);
   const legacy = create("仍是旧的待整理事项");
@@ -124,11 +124,13 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   assert.notEqual(head(restored).epoch, epoch);
   const old = openDatabase(":memory:");
   delete content.data.records;
+  delete content.data.changeSets;
+  delete content.data.revision;
   content.version = 1;
   content.schemaVersion = 1;
   content.checksum = digest(JSON.stringify(content.data));
   importJson(old, JSON.stringify(content));
-  assert.equal(versionOf(old), 2);
+  assert.equal(versionOf(old), 3);
   assert.equal(getRecord(old, id), null);
   send({ kind: "trash", id: root });
   send({ kind: "permanent", id: root });

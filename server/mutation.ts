@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import {
   active,
   byAttention,
@@ -19,7 +20,12 @@ import {
   settings,
 } from "./db.ts";
 import { conflict, reject } from "./errors.ts";
-import { getRecord, linkedRecords, writeRecord } from "./records.ts";
+import {
+  getRecord,
+  inboxRecordCount,
+  linkedRecords,
+  writeRecord,
+} from "./records.ts";
 import type { PlannerRecord } from "../shared/records.ts";
 
 interface Delta<T> {
@@ -42,10 +48,18 @@ export class Mutation {
   readonly recordChanges = new Map<string, Delta<PlannerRecord>>();
   settingsChange?: { before: WorkspaceSettings; after: WorkspaceSettings };
 
-  constructor(db: DatabaseSync, revision: number, time: string) {
+  readonly newId: () => string;
+
+  constructor(
+    db: DatabaseSync,
+    revision: number,
+    time: string,
+    newId: () => string = randomUUID,
+  ) {
     this.db = db;
     this.revision = revision;
     this.time = time;
+    this.newId = newId;
   }
 
   item(id: string) {
@@ -64,12 +78,12 @@ export class Mutation {
     return id ? this.activeItem(id) : null;
   }
 
-  put(item: Item, touch = true) {
+  put(item: Item, touch = true, preserveRevision = false) {
     const before = getItem(this.db, item.id);
     const after = {
       ...item,
       updatedAt: touch ? this.time : item.updatedAt,
-      revision: this.revision,
+      revision: preserveRevision ? item.revision : this.revision,
     };
     this.db
       .prepare(
@@ -97,7 +111,7 @@ export class Mutation {
       ...record,
       links: [...record.links].sort((a, b) => a.itemId.localeCompare(b.itemId)),
       updatedAt: touch ? this.time : record.updatedAt,
-      revision: this.revision,
+      revision: touch ? this.revision : record.revision,
     };
     if (after) writeRecord(this.db, after);
     else this.db.prepare("DELETE FROM records WHERE id = ?").run(id);
@@ -314,6 +328,7 @@ export class Mutation {
             removedRecords: [...this.recordChanges].flatMap(
               ([id, { after }]) => (after ? [] : [id]),
             ),
+            inboxRecords: inboxRecordCount(this.db),
           }
         : {}),
     };

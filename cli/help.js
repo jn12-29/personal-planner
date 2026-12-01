@@ -61,7 +61,17 @@ const topics = {
   ],
   review: [
     "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] --json",
-    "Read finished items and items that need review.",
+    `Read finished items, pending work and records for a period. The workspace time zone defines the dates.
+
+Project review example (set PROJECT to an ID from memory):
+  planner memory > memory.md
+  planner context "$PROJECT" --json > project.json
+  planner review 7 --item "$PROJECT" --json > period.json
+  planner describe --json > contracts.json
+
+Use from and to from period.json, completed items with lifecycle done, and the actual record bodies. Read complete evidence with planner record show ID when a result is truncated. Distinguish completed work, cancelled items, open work and unknowns. If there is nothing to report, stop.
+
+Write a change file outside Planner using the current epoch and revision. Use a recordCreate action with triaged: true, reviewPeriod: { from, to }, links: [{ itemId: PROJECT, role: "related" }] and refs: [{ type: "record" or "item", id, revision }] for each source. Use planner changes --help for the envelope. With permission load the file and use its review URL. After applying, use planner record show NEW_RECORD_ID to verify the report and open it from the project's related records or search.`,
   ],
   activity: [
     "planner activity [--offset N] --json",
@@ -78,6 +88,57 @@ const topics = {
   undo: [
     "planner undo <undo-id> --json  |  planner undo [--file undo.json] --json",
     "Undo an Agent batch by ID, subject to later edits. A file or stdin may supply an exact envelope for a safe retry.",
+  ],
+  changes: [
+    "planner changes load <file.json> [--replace]  |  planner changes show [ID]",
+    "Generate your file outside Planner, using memory, context and describe. Give the file to the user. Load it only when the user authorizes loading. Loading stages one file without changing items or records. Use the returned URL to review it. Use --replace only to replace the current open file.",
+    `Example UTF-8 JSON, using the reader's actual epoch and revision in place of the example values:
+{
+  "format": "personal-planner.changes",
+  "version": 1,
+  "id": "ed6dc82a-24d3-4a2e-b8bf-75fae7efe209",
+  "epoch": "c69df09e-e763-4dad-b777-316f6b0f153a",
+  "baseRevision": 12,
+  "title": "安排下周阅读",
+  "groups": [{
+    "id": "493ce168-ee85-4287-aa07-4b7541b46c74",
+    "title": "新建阅读事项",
+    "actions": [{
+      "kind": "create",
+      "id": "323253ef-dee1-49ea-9d46-75c67f6b8231",
+      "title": "阅读研究笔记",
+      "attention": "next"
+    }]
+  }]
+}
+
+After writing the file:
+  planner changes load reading.planner-changes.json
+  planner changes show --json
+  planner changes preview --select GROUP_ID --json
+  planner changes apply --select GROUP_ID --draft-revision D --base-revision R
+
+Use D and R from the reviewed preview. The web review lets you edit and choose before applying. CLI previews reflect the latest human edits. Changes apply requires an explicit selection. Undo using the returned undoId. The original file stays on its device.`,
+  ],
+  "changes load": [
+    "planner changes load <file.json> [--replace]",
+    "Stage one explicit file. --replace discards an open file only after the new one validates.",
+  ],
+  "changes show": [
+    "planner changes show [ID] --json",
+    "Read the file, the current editable draft, final actions, required groups and revisions.",
+  ],
+  "changes preview": [
+    "planner changes preview [ID] --select ID[,ID...] | --all",
+    "Return the exact selected diff and an identity object with both confirmed revisions.",
+  ],
+  "changes apply": [
+    "planner changes apply [ID] --select ID[,ID...] --draft-revision D --base-revision R",
+    "Apply explicitly selected groups at the confirmed draft and workspace revisions. --all is an explicit selection. Use --file to pass the identity returned by preview for an exact retry.",
+  ],
+  "changes discard": [
+    "planner changes discard [ID]",
+    "Close the staged file without altering workspace items and records.",
   ],
 };
 
@@ -114,6 +175,7 @@ Write:
   preview [--file batch.json]     See the actual proposed patch
   apply [--file batch.json]       Commit an authorized batch
   undo <undo-id>                  Reverse an applied Agent batch
+  changes --help                  Stage an external JSON file for editing and review
 
 Use planner <command> --help for parameters. --server overrides PLANNER_SERVER,
 then the saved address. Pipe input to preview, apply or undo to send an exact

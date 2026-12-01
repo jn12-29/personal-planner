@@ -1,10 +1,11 @@
+import { recordHeading } from "../shared/model.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { addDays, localDay } from "../shared/dates.ts";
 import { byAttention, labels, type Item } from "../shared/model.ts";
-import { recordHeading, type PlannerRecord } from "../shared/records.ts";
-import { activeSql, head, items, settings, unpack } from "./db.ts";
+import type { PlannerRecord } from "../shared/records.ts";
+import { activeSql, getItem, head, settings, unpack } from "./db.ts";
 import { PlannerError } from "./errors.ts";
-import { details, review } from "./queries.ts";
+import { itemTrail, review } from "./queries.ts";
 import { recordPage } from "./records.ts";
 
 export const itemLocation = (id: string) => "/?view=tree&item=" + id;
@@ -21,12 +22,12 @@ export function workspaceContext(
     offset: number;
   },
 ) {
-  const root = details(db, id);
+  const root = getItem(db, id);
   if (!root) throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
   const { limit, depth, offset, from, to } = options;
   const branch = `WITH RECURSIVE branch(id, depth) AS (
     SELECT ?, 0 UNION ALL
-    SELECT i.id, b.depth + 1 FROM items i JOIN branch b ON i.parent_id = b.id
+    SELECT i.id, b.depth + 1 FROM branch b CROSS JOIN items i ON i.parent_id = b.id
     WHERE i.deleted_at IS NULL AND b.depth < ?
   ) `;
   const total = Number(
@@ -41,17 +42,20 @@ export function workspaceContext(
     WHERE b.depth > 0 ORDER BY b.depth, i.parent_id, i.sibling_rank, i.id LIMIT ? OFFSET ?`,
     )
     .all(id, depth, limit, offset)
-    .map((row) => ({
-      item: unpack<Item>(row)!,
-      depth: Number(row.depth),
-      url: itemLocation(String(unpack<Item>(row)!.id)),
-    }));
+    .map((row) => {
+      const item = unpack<Item>(row)!;
+      return {
+        item: brief(item),
+        depth: Number(row.depth),
+        url: itemLocation(item.id),
+      };
+    });
   const recent = review(db, 7, { from, to, itemId: id, limit, offset });
   return {
     ...head(db),
     timezone: settings(db).timezone ?? "UTC",
-    item: root.item,
-    path: root.path,
+    item: brief(root),
+    path: itemTrail(db, root.parentId),
     url: itemLocation(id),
     children,
     total,
@@ -62,7 +66,7 @@ export function workspaceContext(
       rows: recent.records.rows.map((r) => ({
         ...r,
         body: clip(r.body, 1200),
-        truncated: r.body.length > 1200,
+        truncated: r.truncated || r.body.length > 1200,
         url: recordLocation(r.id),
         links: r.links.map((link) => ({
           ...link,
@@ -72,10 +76,12 @@ export function workspaceContext(
     },
     finished: recent.rows.map((row) => ({
       ...row,
+      item: brief(row.item),
       url: itemLocation(row.item.id),
     })),
     pending: recent.pending.map((row) => ({
       ...row,
+      item: brief(row.item),
       url: itemLocation(row.item.id),
     })),
     from: recent.from,
@@ -85,6 +91,11 @@ export function workspaceContext(
 
 const clip = (value: string, limit: number) =>
   value.length > limit ? value.slice(0, limit) + "…" : value;
+const brief = (item: Item) => ({
+  ...item,
+  notes: clip(item.notes, 1200),
+  notesTruncated: item.notes.length > 1200,
+});
 const inline = (value: string) =>
   value.replace(/[\\`*_{}[\]<>|#]/g, "\\$&").replace(/[\r\n]+/g, " ");
 const itemLine = (i: Item) =>
@@ -147,7 +158,14 @@ function renderMemory(
     ? [focus.item, ...focus.children.map(({ item }) => item)].filter(
         (i) => !i.endedAt && !i.deletedAt,
       )
-    : items(db, activeSql + " ORDER BY sibling_rank,id");
+    : db
+        .prepare(
+          "SELECT json_set(body, '$.notes', substr(json_extract(body,'$.notes'), 1, 300)) AS body FROM items WHERE " +
+            activeSql +
+            " ORDER BY sibling_rank,id",
+        )
+        .all()
+        .map((row) => unpack<Item>(row)!);
   const list = [
     "# Personal Planner · memory.md",
     "",
@@ -239,7 +257,12 @@ function renderMemory(
   const pending = active.filter(
     (i) => i.attention === "inbox" && i.lifecycle === "open",
   );
-  const drafts = recordPage(db, { scope: "inbox", itemId, limit });
+  const drafts = recordPage(db, {
+    scope: "inbox",
+    itemId,
+    limit,
+    bodyLimit: 600,
+  });
   section(
     "待整理事项与记录",
     [
@@ -274,6 +297,23 @@ function renderMemory(
         item.endedAt,
     ),
     recent.total,
+  );
+  const suggestions = db
+    .prepare(
+      "SELECT id,json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open' LIMIT ?",
+    )
+    .all(limit);
+  const suggestionCount = Number(
+    db
+      .prepare("SELECT count(*) AS n FROM change_sets WHERE state='open'")
+      .get()!.n,
+  );
+  section(
+    "待审阅变更文件",
+    suggestions.map(
+      (row) => inline(String(row.title)) + " · " + row.id + " · 尚未应用",
+    ),
+    suggestionCount,
   );
   list.push(
     "## 深入查询",

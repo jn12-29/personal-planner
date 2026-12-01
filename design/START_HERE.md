@@ -1,5 +1,7 @@
 # Personal Planner — 开发交付包
 
+当前版本先读[开发规格](DEVELOPMENT_SPEC.md)，其中的交付要求和验收矩阵对下文有优先级。
+
 ## 交给 Coding Agent
 
 先读 [最新开发规格](DEVELOPMENT_SPEC.md)，再查阅 [原产品规格](PRODUCT_SPEC.md) 中适用的业务规则和验收要求。`prototype.html` 与 01–09 PNG 提供交互和视觉参考。

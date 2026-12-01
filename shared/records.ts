@@ -69,5 +69,3 @@ export const recordCommandSchema = z.union([
 export type RecordCommand = z.output<typeof recordCommandSchema>;
 
 export const recordEditable = ["body", "occurredOn", "triaged"] as const;
-export const recordHeading = (body: string) =>
-  Array.from(body.trim().split(/\r?\n/, 1)[0]).slice(0, 96).join("");

@@ -100,37 +100,60 @@ export function Capture({
   attention = "inbox",
   parentId = null,
   global = false,
+  recordFor,
   onAdded,
 }: {
   attention?: Attention;
   parentId?: string | null;
   global?: boolean;
+  recordFor?: string;
   onAdded?: () => void;
 }) {
   const [value, setValue] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
-  const submit = async (event: FormEvent) => {
+  const submit = async (
+    event: { preventDefault: () => void },
+    kind: "item" | "record" | "kept" = global || recordFor ? "record" : "item",
+  ) => {
     event.preventDefault();
     if (running) return;
     const [first, ...remainder] = value.trimStart().split(/\r?\n/);
     const title = first.trim();
-    if (!title) return;
+    if (!value.trim()) return;
     const notes = remainder.join("\n");
-    if (Array.from(title).length > 500 || notes.length > 100_000) {
-      setError("标题最多 500 个字符，备注最多 100,000 个字符。");
+    if (
+      kind === "item"
+        ? Array.from(title).length > 500 || notes.length > 100_000
+        : value.length > 100_000
+    ) {
+      setError(
+        kind === "item"
+          ? "标题最多 500 个字符，备注最多 100,000 个字符。"
+          : "记录最多 100,000 个字符。",
+      );
       return;
     }
     setRunning(true);
-    const accepted = await workspace.enqueue({
-      kind: "create",
-      id: uuid(),
-      title,
-      notes,
-      attention,
-      parentId,
-    });
+    const accepted = await workspace.enqueue(
+      kind === "item"
+        ? {
+            kind: "create",
+            id: uuid(),
+            title,
+            notes,
+            attention,
+            parentId,
+          }
+        : {
+            kind: "recordCreate",
+            id: uuid(),
+            body: value,
+            triaged: !!recordFor || kind === "kept",
+            links: recordFor ? [{ itemId: recordFor, role: "related" }] : [],
+          },
+    );
     setRunning(false);
     if (!accepted) {
       setError(labels.messages.storageFailed);
@@ -141,18 +164,20 @@ export function Capture({
     onAdded?.();
     if (global) input.current?.focus({ preventScroll: true });
   };
-  const label = global
-    ? "快速记录事项"
-    : parentId
-      ? "添加子事项"
-      : attention === "none"
-        ? "添加根事项"
-        : "添加到" + labels.attention[attention];
+  const label = recordFor
+    ? "记一笔"
+    : global
+      ? "快速记录"
+      : parentId
+        ? "添加子事项"
+        : attention === "none"
+          ? "添加根事项"
+          : "添加到" + labels.attention[attention];
   return (
     <div className="capture-wrap">
       <form
         className={"capture " + (!global ? "capture-inline" : "")}
-        onSubmit={submit}
+        onSubmit={(event: FormEvent) => void submit(event)}
       >
         {global && <Plus className="muted" aria-hidden />}
         <textarea
@@ -160,7 +185,11 @@ export function Capture({
           id={global ? "quick-capture" : undefined}
           aria-label={label}
           placeholder={
-            global ? "记下任何事情…" : parentId ? "添加子事项…" : "新事项…"
+            global || recordFor
+              ? "记下任何事情…"
+              : parentId
+                ? "添加子事项…"
+                : "新事项…"
           }
           value={value}
           aria-invalid={!!error}
@@ -186,12 +215,32 @@ export function Capture({
           className="button primary capture-submit"
           type="submit"
           disabled={running}
-          aria-label={global ? "记录" : label}
+          aria-label={global || recordFor ? "记录" : label}
         >
           <Plus />
-          <span>{global ? "记录" : "添加"}</span>
+          <span>{global || recordFor ? "记录" : "添加"}</span>
         </button>
       </form>
+      {global && value.trim() && (
+        <div className="capture-alternatives">
+          <button
+            type="button"
+            className="text-button"
+            disabled={running}
+            onClick={(event) => void submit(event, "item")}
+          >
+            新建事项
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={running}
+            onClick={(event) => void submit(event, "kept")}
+          >
+            仅记录
+          </button>
+        </div>
+      )}
       {error && (
         <p className="field-error" role="alert">
           {error}

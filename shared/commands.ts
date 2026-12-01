@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { attentions, periods } from "./model.ts";
 import { validDate, validTimezone } from "./dates.ts";
-import { recordCommandSchema, reversibleRecordCommands } from "./records.ts";
+import {
+  recordCommandSchema,
+  recordLinkSchema,
+  reversibleRecordCommands,
+} from "./records.ts";
 
 export const idSchema = z.uuid();
 const title = z
@@ -103,6 +107,12 @@ export const payloadSchema = z.union([
   singleCommandSchema,
   recordCommandSchema,
   z.strictObject({
+    kind: z.literal("recordOrganize"),
+    id: idSchema,
+    create: z.array(reversibleItemCommands[0]).max(30),
+    links: z.array(recordLinkSchema).max(30),
+  }),
+  z.strictObject({
     kind: z.literal("bulk"),
     ids: z
       .array(idSchema)
@@ -133,14 +143,16 @@ export const envelopeSchema = commandIdentity.extend({
   payload: payloadSchema,
 });
 
+export const agentActionSchema = z.union([
+  ...reversibleItemCommands,
+  ...reversibleRecordCommands,
+]);
+
 export const agentBatchSchema = commandIdentity.extend({
   payload: z.strictObject({
     kind: z.literal("agentBatch"),
     summary: z.string().trim().min(1).max(200),
-    actions: z
-      .array(z.union([...reversibleItemCommands, ...reversibleRecordCommands]))
-      .min(1)
-      .max(100),
+    actions: z.array(agentActionSchema).min(1).max(100),
   }),
 });
 

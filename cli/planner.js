@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import packageInfo from "./package.json" with { type: "json" };
 import { help } from "./help.js";
@@ -223,6 +223,11 @@ try {
       link: { type: "string" },
       date: { type: "string" },
       stdin: { type: "boolean" },
+      select: { type: "string" },
+      all: { type: "boolean" },
+      replace: { type: "boolean" },
+      "draft-revision": { type: "string" },
+      "base-revision": { type: "string" },
     },
   });
   const [command, operation, argument, ...extra] = positionals;
@@ -274,6 +279,101 @@ try {
       };
     } else if (command === "describe" && !operation) {
       result = await send("/describe");
+    } else if (command === "changes" && !extra.length) {
+      const root = "/changes";
+      if (operation === "load" && argument) {
+        let content;
+        try {
+          content = readFileSync(argument);
+        } catch {
+          usage("Could not read the chosen local change file.");
+        }
+        if (content.byteLength > 1_900_000)
+          usage("A change file must be smaller than 1.9 MB.");
+        let file;
+        try {
+          file = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(content),
+          );
+        } catch {
+          usage("The chosen change file must be valid UTF-8 JSON.");
+        }
+        if (
+          file?.format !== "personal-planner.changes" ||
+          file.version !== 1 ||
+          !Array.isArray(file.groups)
+        )
+          usage(
+            "Expected personal-planner.changes version 1. See planner changes --help.",
+          );
+        result = await send(root + "/load", {
+          name: basename(argument),
+          file,
+          replace: values.replace ?? false,
+        });
+      } else if (["show", "preview", "apply", "discard"].includes(operation)) {
+        const current = argument
+          ? { id: argument }
+          : await send(root + "/current");
+        if (!current)
+          usage(
+            "There is no open change file. Run planner changes load <file>.",
+          );
+        const path = root + "/" + encodeURIComponent(current.id);
+        const staged = await send(path);
+        if (operation === "show") result = staged;
+        else if (operation === "discard")
+          result = await send(path + "/discard", {
+            draftRevision: staged.draft.revision,
+          });
+        else if (values.file) {
+          const data = readEnvelope(values.file);
+          if (!Array.isArray(data.selected) || !data.selected.length)
+            usage("The input must explicitly identify the selected group IDs.");
+          result = await send(path + "/" + operation, data);
+        } else {
+          if (!values.select && !values.all)
+            usage("Specify --select ID[,ID...] or --all.");
+          if (values.select && values.all)
+            usage("Use either --select or --all.");
+          if (
+            operation === "apply" &&
+            (values["draft-revision"] === undefined ||
+              values["base-revision"] === undefined)
+          )
+            usage(
+              "Use the confirmed --draft-revision and --base-revision from preview, or pass its identity with --file.",
+            );
+          const revision = (value, fallback) => {
+            if (value === undefined) return fallback;
+            if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+              usage("Revisions must be nonnegative integers.");
+            return Number(value);
+          };
+          if (!stored.clientId) {
+            stored.clientId = randomUUID();
+            save(stored);
+          }
+          const identity = {
+            clientId: stored.clientId,
+            commandId: randomUUID(),
+            epoch: staged.workspace.epoch,
+            baseRevision: revision(
+              values["base-revision"],
+              staged.workspace.revision,
+            ),
+            draftRevision: revision(
+              values["draft-revision"],
+              staged.draft.revision,
+            ),
+            selected: values.all
+              ? staged.file.groups.map((group) => group.id)
+              : values.select.split(",").map((id) => id.trim()),
+          };
+          result = await send(path + "/" + operation, identity);
+          if (operation === "preview") result = { ...result, identity };
+        }
+      } else usage("Use planner changes --help.");
     } else if (command === "memory" && !operation) {
       result = await send(
         route("/memory.md", {

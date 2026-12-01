@@ -33,6 +33,13 @@ import {
   SyncPanel,
 } from "./components/overlays.tsx";
 import { Confirm, Modal } from "./components/primitives.tsx";
+import { RecordDetail, RelatedRecords } from "./components/records.tsx";
+import {
+  AgentSettings,
+  ChangeReview,
+  StagedChangeLink,
+  closeChangeLink,
+} from "./components/changes.tsx";
 import {
   Row,
   visibleRows,
@@ -69,6 +76,7 @@ type View = MainView | "settings" | "review";
 interface Route {
   view: View;
   item?: string;
+  record?: string;
   focus?: string;
 }
 type Overlay =
@@ -76,6 +84,7 @@ type Overlay =
   | { kind: "parent"; items: Item[] }
   | { kind: "date"; item: Item; field?: DateField }
   | { kind: "copy"; item: Item }
+  | { kind: "changes"; id: string }
   | {
       kind: "repeat-choice";
       title: string;
@@ -117,6 +126,7 @@ function readRoute(): Route {
   return {
     view,
     item: query.get("item") ?? undefined,
+    record: query.get("record") ?? undefined,
     focus: query.get("focus") ?? undefined,
   };
 }
@@ -125,7 +135,10 @@ export function App() {
   const state = useWorkspace();
   const [route, setRoute] = useState(readRoute);
   const routeRef = useRef(route);
-  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const [overlay, setOverlay] = useState<Overlay | null>(() => {
+    const id = new URLSearchParams(location.search).get("changes");
+    return id ? { kind: "changes", id } : null;
+  });
   const [preferences, setPreferences] = useState(loadPreferences);
   const [selected, setSelected] = useState<string[]>([]);
   const selectionAnchor = useRef<string | undefined>(undefined);
@@ -218,6 +231,7 @@ export function App() {
     const params = new URLSearchParams();
     if (next.view !== "plan") params.set("view", next.view);
     if (next.item) params.set("item", next.item);
+    if (next.record) params.set("record", next.record);
     if (next.focus) params.set("focus", next.focus);
     const query = params.toString();
     const url = location.pathname + (query ? "?" + query : "");
@@ -260,11 +274,11 @@ export function App() {
   }, [detail.error, activeDetail?.deletedAt, route.item, state.status]);
 
   useEffect(() => {
-    if (mobile && activeDetail)
+    if (mobile && (activeDetail || route.record))
       requestAnimationFrame(() =>
         document.querySelector<HTMLElement>(".mobile-focus")?.focus(),
       );
-  }, [mobile, activeDetail?.id]);
+  }, [mobile, activeDetail?.id, route.record]);
 
   function newFocus() {
     if (route.view !== "plan" && route.view !== "inbox")
@@ -289,7 +303,7 @@ export function App() {
         return;
       }
       if (event.key === "Escape" && !overlay) {
-        if (route.item) {
+        if (route.item || route.record) {
           event.preventDefault();
           closeDetail();
         } else if (selected.length) setSelected([]);
@@ -320,7 +334,22 @@ export function App() {
       returnFocus.current = document.activeElement;
     openedFromTrash.current = item.deletedAt ? item.id : undefined;
     workspace.cacheItems([item]);
-    navigate({ ...route, item: item.id });
+    navigate({ ...route, item: item.id, record: undefined });
+  }
+
+  function openRecord(id: string) {
+    if (document.activeElement instanceof HTMLElement)
+      returnFocus.current = document.activeElement;
+    navigate({ ...route, item: undefined, record: id });
+  }
+
+  function openItemId(id: string) {
+    const item = state.items.get(id);
+    if (item) open(item);
+    else
+      void request<{ item: Item }>("/items/" + encodeURIComponent(id))
+        .then(({ item }) => open(item))
+        .catch(() => workspace.feedback(labels.messages.missing, false, true));
   }
 
   function focus(id: string) {
@@ -603,7 +632,13 @@ export function App() {
       : route.view === "tree" && route.focus
         ? (state.items.get(route.focus)?.title ?? navName)
         : navName;
-  const inbox = attentionRows(state.items, "inbox").length;
+  const recordCount =
+    state.inboxRecords +
+    state.pending.filter(
+      ({ payload, issue }) =>
+        !issue && payload.kind === "recordCreate" && !payload.triaged,
+    ).length;
+  const inbox = attentionRows(state.items, "inbox").length + recordCount;
   const sideLinks = (mobileNav: boolean) =>
     navigation.map(([key, name, Icon]) => (
       <button
@@ -640,6 +675,9 @@ export function App() {
           execute({ kind: "move", id, attention, order: "attention" })
         }
         inboxOnly={route.view === "inbox"}
+        recordCount={recordCount}
+        timezone={timeZone}
+        openRecord={openRecord}
       />
     );
   else if (route.view === "tree")
@@ -661,6 +699,11 @@ export function App() {
         items={state.items}
         today={today}
         row={render}
+        mobile={mobile}
+        timelineOpen={open}
+        timelineEdit={(item, field) =>
+          setOverlay({ kind: "date", item, field })
+        }
         changeDate={(item, field, value) =>
           execute({
             kind: "update",
@@ -679,6 +722,7 @@ export function App() {
         row={render}
         review={() => navigate({ view: "review" })}
         emptyTrash={(count) => permanent(undefined, count)}
+        openRecord={openRecord}
         undoAgent={(targetId) => execute({ kind: "agentUndo", targetId })}
         pendingAgentUndos={
           new Set(
@@ -696,6 +740,9 @@ export function App() {
         row={render}
         back={() => navigate({ view: "history" })}
         inbox={() => navigate({ view: "inbox" })}
+        openRecord={openRecord}
+        items={state.items}
+        timezone={timeZone}
       />
     );
   else
@@ -706,12 +753,16 @@ export function App() {
         mode={state.mode}
         version={state.version}
         pending={state.pending.length}
+        agentInfo={<AgentSettings />}
       />
     );
 
   const blocked = state.pending.some((entry) => entry.issue);
-  const appIsInert = mobile && !!activeDetail;
-  const closeOverlay = () => setOverlay(null);
+  const appIsInert = mobile && !!(activeDetail || route.record);
+  const closeOverlay = () => {
+    if (overlay?.kind === "changes") closeChangeLink();
+    setOverlay(null);
+  };
 
   return (
     <>
@@ -838,10 +889,21 @@ export function App() {
                 )}
                 <h1 tabIndex={-1}>{pageTitle}</h1>
               </header>
+              {state.status === "ready" && route.view === "plan" && (
+                <StagedChangeLink
+                  open={(id) => {
+                    const url = new URL(location.href);
+                    url.searchParams.set("changes", id);
+                    history.replaceState(null, "", url);
+                    setOverlay({ kind: "changes", id });
+                  }}
+                />
+              )}
               {route.view === "plan" &&
                 !preferences.welcomed &&
                 state.status === "ready" &&
-                !state.items.size && (
+                !state.items.size &&
+                !recordCount && (
                   <div className="first-tip">
                     <p>先记下想法，稍后在「{labels.inbox}」整理。</p>
                     <button
@@ -874,6 +936,23 @@ export function App() {
                 actions={actions}
                 close={closeDetail}
                 syncing={state.syncing.has(activeDetail.id)}
+                related={
+                  <RelatedRecords
+                    item={activeDetail}
+                    timezone={timeZone}
+                    open={openRecord}
+                  />
+                }
+              />
+            )}
+            {route.record && state.status !== "forbidden" && (
+              <RecordDetail
+                key={route.record}
+                id={route.record}
+                timezone={timeZone}
+                close={closeDetail}
+                openItem={openItemId}
+                openRecord={openRecord}
               />
             )}
           </div>
@@ -978,6 +1057,8 @@ export function App() {
         <SearchPanel
           close={closeOverlay}
           open={open}
+          openRecord={openRecord}
+          timezone={timeZone}
           finish={finish}
           revision={state.revision}
         />
@@ -992,6 +1073,20 @@ export function App() {
           today={today}
           actions={actions}
           close={closeOverlay}
+        />
+      )}
+      {overlay?.kind === "changes" && (
+        <ChangeReview
+          id={overlay.id}
+          close={closeOverlay}
+          openItem={(id) => {
+            closeOverlay();
+            openItemId(id);
+          }}
+          openRecord={(id) => {
+            closeOverlay();
+            openRecord(id);
+          }}
         />
       )}
       {overlay?.kind === "confirm" && (

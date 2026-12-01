@@ -36,6 +36,7 @@ access-*.jsonl
 personal-planner.json
 personal-planner.md
 memory.md
+*.planner-changes.json
 personal-planner-cli-*.tgz
 
 /PersonalPlanner-Design-v1.zip

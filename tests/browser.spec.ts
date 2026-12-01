@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test as base, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { serve } from "../server/http.js";
 import { openDatabase } from "../server/db.ts";
 import { agentRequest, freePort, temporary } from "./helpers.ts";
 import { seed } from "./fixture.ts";
+import { addDays } from "../shared/dates.ts";
 
 const test = base.extend<{
   host: { origin: string; dataDir: string };
@@ -21,7 +29,7 @@ const test = base.extend<{
     if (large) {
       await mkdir(storage.dataDir);
       const db = openDatabase(join(storage.dataDir, "planner.sqlite"));
-      seed(db);
+      seed(db, 5_000, 1_000, 10_000);
       db.close();
     }
     const server = await serve(
@@ -69,10 +77,15 @@ const nav = (page: Page, name: string) =>
     .getByRole("navigation")
     .getByRole("button", { name, exact: true })
     .filter({ visible: true });
-async function capture(page: Page, title: string, name = "快速记录事项") {
+async function capture(page: Page, title: string, name = "快速记录") {
   const input = page.getByRole("textbox", { name, exact: true });
   await input.fill(title);
-  await input.press("Enter");
+  if (name === "快速记录")
+    await page
+      .locator(".capture-alternatives")
+      .getByRole("button", { name: "新建事项", exact: true })
+      .click();
+  else await input.press("Enter");
 }
 async function detail(page: Page, title: string) {
   const direct = row(page, title).getByRole("button", {
@@ -164,7 +177,7 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   page.on("pageerror", (error) => errors.push(error.message));
   await ready(page, host.origin);
   await expect(page.locator("[data-row]")).toHaveCount(0);
-  const input = page.getByRole("textbox", { name: "快速记录事项" });
+  const input = page.getByRole("textbox", { name: "快速记录" });
   await input.fill("中文 IME");
   await input.dispatchEvent("keydown", {
     key: "Enter",
@@ -174,7 +187,10 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   await expect(input).toHaveValue("中文 IME");
   await input.press("Shift+Enter");
   await input.type("note across lines");
-  await input.press("Enter");
+  await page
+    .locator(".capture-alternatives")
+    .getByRole("button", { name: "新建事项", exact: true })
+    .click();
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("");
   await capture(page, "English item");
@@ -217,7 +233,9 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
     .getByRole("textbox", { name: "搜索", exact: true })
     .fill("note across");
   await expect(
-    page.getByRole("dialog", { name: "搜索事项" }).getByText("保留的中文标题"),
+    page
+      .getByRole("dialog", { name: "搜索事项" })
+      .getByRole("button", { name: /保留的中文标题.*事项/ }),
   ).toBeVisible();
   await page.getByRole("textbox", { name: "搜索", exact: true }).press("Enter");
   await expect(page.getByRole("textbox", { name: "事项标题" })).toHaveValue(
@@ -292,6 +310,7 @@ test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", a
     .toBeTruthy();
   await page.getByRole("button", { name: "关闭详情" }).click();
   await nav(page, "日程").click();
+  await page.getByRole("button", { name: "列表", exact: true }).click();
   await expect(page.getByRole("heading", { name: /待跟进/ })).toBeVisible();
   await page.getByRole("button", { name: "月览", exact: true }).click();
   await expect(
@@ -674,6 +693,8 @@ test.describe("large fixture", () => {
   }, testInfo) => {
     test.setTimeout(80_000);
     const first: number[] = [];
+    const recordFirst: number[] = [];
+    const requests: number[] = [];
     for (let i = 0; i < 16; i++) {
       const context = await browser.newContext({
         timezoneId: "Asia/Shanghai",
@@ -689,6 +710,21 @@ test.describe("large fixture", () => {
           sample.locator(".section").first().locator("[data-row]").first(),
         ).toBeVisible();
         first.push(performance.now() - start);
+        const recordStart = performance.now();
+        await nav(sample, "随想记").click();
+        await sample
+          .getByRole("group", { name: "随想记视图" })
+          .getByRole("button", { name: "记录", exact: true })
+          .click();
+        await expect(sample.locator(".record-row").first()).toBeVisible();
+        recordFirst.push(performance.now() - recordStart);
+        expect(await sample.locator(".record-row").count()).toBeLessThanOrEqual(
+          25,
+        );
+        const requestStart = performance.now();
+        const health = await sample.request.get(host.origin + "/api/health");
+        expect(health.ok()).toBeTruthy();
+        requests.push(performance.now() - requestStart);
       } finally {
         await context.close();
       }
@@ -750,6 +786,8 @@ test.describe("large fixture", () => {
     const result = {
       project: testInfo.project.name,
       firstContentP95Ms: percentile(first),
+      recordFirstContentP95Ms: percentile(recordFirst),
+      loopbackHealthRoundTripP95Ms: percentile(requests),
       inputFeedbackP95Ms: percentile(local.feedback),
       frameP95Ms: percentile(local.frames),
       idleFrameP95Ms: percentile(local.idle),
@@ -762,7 +800,24 @@ test.describe("large fixture", () => {
       contentType: "application/json",
     });
     expect(result.firstContentP95Ms).toBeLessThanOrEqual(1500);
+    expect(result.recordFirstContentP95Ms).toBeLessThanOrEqual(1000);
     expect(result.inputFeedbackP95Ms).toBeLessThanOrEqual(100);
+    await nav(page, "随想记").click();
+    await page
+      .getByRole("group", { name: "随想记视图" })
+      .getByRole("button", { name: "记录", exact: true })
+      .click();
+    await expect(page.locator(".record-title").first()).toHaveText(
+      "基准记录 0",
+    );
+    await page.getByRole("button", { name: "下一页" }).click();
+    await expect(page.locator(".record-title").first()).toHaveText(
+      "基准记录 25",
+    );
+    await page.getByRole("textbox", { name: "关键词" }).fill("末尾核验 50% +");
+    await expect(page.locator(".record-excerpt").first()).toContainText(
+      "末尾核验 50% +",
+    );
   });
 });
 
@@ -837,6 +892,7 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
   // Switching focus causes the normal visibility-triggered change poll.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await nav(page, "日程").click();
+  await page.getByRole("button", { name: "列表", exact: true }).click();
   await expect(row(page, "Calendar task")).toHaveCount(1);
   await expect(
     row(page, "Calendar task").getByRole("button", { name: "今天计划" }),
@@ -864,7 +920,7 @@ test("A17 — storage failure preserves the capture text", async ({
     page.getByText("无法在此设备保存修改。请保留当前页面并重试。").first(),
   ).toBeVisible();
   await capture(page, "不能丢失的草稿");
-  await expect(page.getByRole("textbox", { name: "快速记录事项" })).toHaveValue(
+  await expect(page.getByRole("textbox", { name: "快速记录" })).toHaveValue(
     "不能丢失的草稿",
   );
   expect(
@@ -881,9 +937,7 @@ test("D04 — stale browser outbox survives a workspace replacement and asks bef
   const block = "**/api/**";
   await page.route(block, (route) => route.abort("internetdisconnected"));
   await capture(page, "保留的离线草稿");
-  await expect(page.getByRole("textbox", { name: "快速记录事项" })).toHaveValue(
-    "",
-  );
+  await expect(page.getByRole("textbox", { name: "快速记录" })).toHaveValue("");
   await expect(page.getByRole("button", { name: "重试连接" })).toBeVisible();
   const db = openDatabase(join(host.dataDir, "planner.sqlite"));
   db.prepare("UPDATE meta SET epoch = ? WHERE id = 1").run(randomUUID());
@@ -906,4 +960,418 @@ test("D04 — stale browser outbox survives a workspace replacement and asks bef
         .then((data) => data.items.length),
     )
     .toBe(1);
+});
+
+test("T01 T03 T06 T11 — capture a record offline, reload, organize and find the original", async ({
+  page,
+  host,
+}, testInfo) => {
+  await ready(page, host.origin);
+  const original =
+    "实验原文 + 50%\n\n保留这个假设，不一定要安排。\n\n```text\nresult=42\n```";
+  const block = "**/api/**";
+  await page.route(block, (route) => route.abort("internetdisconnected"));
+  const input = page.getByRole("textbox", { name: "快速记录", exact: true });
+  await input.fill(original);
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await expect(input).toHaveValue(original);
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  await page.reload();
+  await nav(page, "随想记").click();
+  await expect(
+    page.getByRole("button", { name: /实验原文 \+ 50%/ }),
+  ).toBeVisible();
+  await page.unroute(block);
+  await page.getByRole("button", { name: "重试连接" }).click();
+  const records = async () =>
+    (await page.request.get(host.origin + "/api/records")).json();
+  await expect.poll(async () => (await records()).rows[0]?.body).toBe(original);
+  const { id } = (await records()).rows[0];
+  const itemCount = async () =>
+    (await (await page.request.get(host.origin + "/api/bootstrap")).json())
+      .items.length;
+  expect(await itemCount()).toBe(0);
+  await page.getByRole("button", { name: /实验原文 \+ 50%/ }).click();
+  const drawer = page.getByRole("complementary", { name: "记录详情" });
+  await expect(drawer.getByText("result=42")).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("record-detail.png"),
+    animations: "disabled",
+  });
+  await drawer.getByRole("button", { name: "拆成事项" }).click();
+  await drawer
+    .getByRole("textbox", { name: "事项标题（每行一项）" })
+    .fill("核对实验数值\n记录拟合方式");
+  await drawer.getByRole("button", { name: "创建并关联" }).click();
+  await expect.poll(itemCount).toBe(2);
+  const saved = await (
+    await page.request.get(host.origin + "/api/records/" + id)
+  ).json();
+  expect(saved.body).toBe(original);
+  expect(saved.triaged).toBe(true);
+  expect(saved.links.map(({ role }: { role: string }) => role)).toEqual([
+    "source",
+    "source",
+  ]);
+  await drawer.getByRole("button", { name: "关闭记录" }).click();
+  await page.keyboard.press("Control+k");
+  await page
+    .getByRole("textbox", { name: "搜索", exact: true })
+    .fill("result=42");
+  await page.getByRole("button", { name: /实验原文 \+ 50%/ }).click();
+  await expect(drawer.getByText("result=42")).toBeVisible();
+});
+
+test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and undoes it", async ({
+  browser,
+  page,
+  host,
+}, testInfo) => {
+  await ready(page, host.origin);
+  const activate = (control: Locator) =>
+    testInfo.project.name === "webkit-mobile" ? control.tap() : control.click();
+  const due = addDays(
+    new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }),
+    3,
+  );
+  const main = randomUUID(),
+    future = randomUUID(),
+    newRecord = randomUUID(),
+    project = randomUUID();
+  const start = async () =>
+    (await page.request.get(host.origin + "/api/bootstrap")).json();
+  const seed = await start();
+  const writer = randomUUID();
+  const created = await page.request.post(host.origin + "/api/commands", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: writer,
+      commandId: randomUUID(),
+      epoch: seed.epoch,
+      baseRevision: seed.revision,
+      payload: {
+        kind: "create",
+        id: main,
+        title: "既有事项",
+        attention: "now",
+      },
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const nextHead = await start();
+  expect(
+    (
+      await page.request.post(host.origin + "/api/commands", {
+        headers: { Origin: host.origin },
+        data: {
+          clientId: writer,
+          commandId: randomUUID(),
+          epoch: nextHead.epoch,
+          baseRevision: nextHead.revision,
+          payload: {
+            kind: "create",
+            id: project,
+            title: "资料审阅主线",
+            attention: "now",
+          },
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+  const before = await start();
+  const addGroup = randomUUID(),
+    modifyGroup = randomUUID(),
+    cancelGroup = randomUUID();
+  const file = {
+    format: "personal-planner.changes",
+    version: 1,
+    id: randomUUID(),
+    epoch: before.epoch,
+    baseRevision: before.revision,
+    title: "下周研究安排",
+    groups: [
+      {
+        id: addGroup,
+        title: "添加阅读与记录",
+        actions: [
+          {
+            kind: "create",
+            id: future,
+            title: "阅读建议",
+            attention: "next",
+            parentId: project,
+          },
+          {
+            kind: "recordCreate",
+            id: newRecord,
+            body: "报告建议",
+            triaged: true,
+          },
+        ],
+      },
+      {
+        id: modifyGroup,
+        title: "修改已有事项",
+        actions: [
+          {
+            kind: "update",
+            id: main,
+            fields: { title: "建议标题", notes: "建议新增说明" },
+            base: { title: "既有事项", notes: "" },
+          },
+        ],
+      },
+      {
+        id: cancelGroup,
+        title: "考虑取消",
+        actions: [{ kind: "cancel", id: main }],
+      },
+    ],
+  };
+  const pathname = testInfo.outputPath("next-week.planner-changes.json");
+  const raw = JSON.stringify(file, null, 2);
+  await writeFile(pathname, raw);
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      "cli/planner.js",
+      "--server",
+      host.origin,
+      "changes",
+      "load",
+      pathname,
+      "--json",
+    ],
+    { env: { ...process.env, XDG_CONFIG_HOME: testInfo.outputDir } },
+  );
+  expect(JSON.parse(stdout).url).toBe("/?changes=" + file.id);
+  expect((await start()).revision).toBe(before.revision);
+  const changeLink = page.getByRole("button", { name: /审阅变更文件/ });
+  await activate(changeLink);
+  const panel = page.getByRole("dialog", { name: "审阅变更文件" });
+  const add = panel
+    .locator(".change-group")
+    .filter({ hasText: "添加阅读与记录" });
+  const revise = panel
+    .locator(".change-group")
+    .filter({ hasText: "修改已有事项" });
+  const apply = panel.getByRole("button", { name: /应用所选变更/ });
+  await expect(
+    panel.getByRole("heading", { name: "资料审阅主线", exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("heading", { name: "既有事项", exact: true }),
+  ).toBeVisible();
+  await expect(apply).toBeEnabled();
+  await activate(add.getByRole("button", { name: "编辑标题", exact: true }));
+  await add
+    .getByRole("textbox", { name: "标题", exact: true })
+    .fill("阅读综述");
+  await activate(add.getByRole("button", { name: "完成编辑", exact: true }));
+  await activate(add.locator(".change-extra-fields summary").first());
+  await activate(add.getByRole("button", { name: "编辑截止日", exact: true }));
+  await add.getByLabel("截止日", { exact: true }).fill(due);
+  await activate(add.getByRole("button", { name: "完成编辑", exact: true }));
+  await activate(
+    add.getByRole("button", { name: "编辑记录正文", exact: true }),
+  );
+  await add
+    .getByRole("textbox", { name: "记录正文", exact: true })
+    .fill("我修订后的报告");
+  await activate(add.getByRole("button", { name: "完成编辑", exact: true }));
+  const titleField = revise.locator(".change-field").filter({
+    has: page.getByRole("button", { name: "编辑标题", exact: true }),
+  });
+  await activate(titleField.getByRole("button", { name: "保留当前值" }));
+  await activate(add.getByRole("checkbox"));
+  await expect(add.getByRole("checkbox")).not.toBeChecked();
+  await panel.getByLabel("筛选").selectOption("ignored");
+  await activate(add.getByRole("checkbox"));
+  await panel.getByLabel("筛选").selectOption("all");
+  await expect(
+    add.getByRole("button", { name: "编辑标题", exact: true }),
+  ).toHaveText("阅读综述");
+  await expect(apply).toBeEnabled();
+  expect((await start()).revision).toBe(before.revision);
+  const view = async () =>
+    (
+      await page.request.get(host.origin + "/api/agent/v1/changes/" + file.id)
+    ).json();
+  await expect
+    .poll(async () => (await view()).groups[0].final[0].title)
+    .toBe("阅读综述");
+  const other = await browser.newContext({ timezoneId: "Asia/Shanghai" });
+  try {
+    const second = await other.newPage();
+    await second.goto(host.origin + "/?changes=" + file.id);
+    await expect(
+      second.getByRole("button", { name: "编辑截止日", exact: true }),
+    ).toHaveText(due);
+    await expect(
+      second.getByRole("button", { name: "编辑记录正文", exact: true }),
+    ).toHaveText("我修订后的报告");
+  } finally {
+    await other.close();
+  }
+  await page.reload();
+  await expect(
+    panel.getByRole("button", { name: "编辑标题", exact: true }).first(),
+  ).toHaveText("阅读综述");
+  await expect(apply).toBeEnabled();
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await page.screenshot({
+    path: testInfo.outputPath("change-review.png"),
+    animations: "disabled",
+  });
+  await panel
+    .locator(".change-review")
+    .evaluate((element) => (element.scrollTop = element.scrollHeight));
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await activate(apply);
+  await expect(panel.getByText("已应用所选变更")).toBeVisible();
+  const applied = await start();
+  expect(
+    applied.items.find(({ id }: { id: string }) => id === future),
+  ).toMatchObject({ title: "阅读综述", dueDate: due, parentId: project });
+  expect(
+    applied.items.find(({ id }: { id: string }) => id === main),
+  ).toMatchObject({
+    title: "既有事项",
+    lifecycle: "open",
+    notes: "建议新增说明",
+  });
+  const record = await (
+    await page.request.get(host.origin + "/api/records/" + newRecord)
+  ).json();
+  expect(record.body).toBe("我修订后的报告");
+  expect(await readFile(pathname, "utf8")).toBe(raw);
+  await activate(
+    panel.getByRole("button", { name: "撤销这批修改", exact: true }),
+  );
+  await expect.poll(async () => (await start()).items.length).toBe(2);
+  await expect.poll(async () => (await view()).state).toBe("undone");
+});
+
+test("T19 T20 — timeline dates, field-specific editing and undated items", async ({
+  page,
+  host,
+}, testInfo) => {
+  await ready(page, host.origin);
+  await capture(page, "带两个日期的事项");
+  const boot = async () =>
+    (await page.request.get(host.origin + "/api/bootstrap")).json();
+  await expect.poll(async () => (await boot()).items.length).toBe(1);
+  const begin = await boot();
+  const today = await page.evaluate(() =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date()),
+  );
+  const id = begin.items[0].id;
+  const project = randomUUID();
+  const dated = Array.from({ length: 5 }, (_, index) => ({
+    id: randomUUID(),
+    title: `同日测试 ${index}`,
+  }));
+  const further = { id: randomUUID(), title: "跨年安排" };
+  const pending = { id: randomUUID(), title: "不设日期的当前事项" };
+  const futureDay = addDays(today, 40);
+  const updated = await page.request.post(host.origin + "/api/agent/v1/apply", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: begin.epoch,
+      baseRevision: begin.revision,
+      payload: {
+        kind: "agentBatch",
+        summary: "Prepare focused timeline fixtures",
+        actions: [
+          { kind: "create", id: project, title: "日程项目" },
+          { kind: "move", id, parentId: project },
+          {
+            kind: "update",
+            id,
+            fields: { plannedDate: today, dueDate: today },
+            base: { plannedDate: null, dueDate: null },
+          },
+          ...dated.flatMap(({ id, title }) => [
+            { kind: "create", id, title, parentId: project },
+            {
+              kind: "update",
+              id,
+              fields: { plannedDate: today },
+              base: { plannedDate: null },
+            },
+          ]),
+          { kind: "create", ...further, attention: "next" },
+          {
+            kind: "update",
+            id: further.id,
+            fields: { dueDate: futureDay },
+            base: { dueDate: null },
+          },
+          { kind: "create", ...pending, attention: "now" },
+        ],
+      },
+    },
+  });
+  expect(updated.ok()).toBeTruthy();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await nav(page, "日程").click();
+  await expect(
+    page.getByRole("button", { name: "时间线", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  const marker = page.getByRole("button", {
+    name: new RegExp("带两个日期的事项.*" + today + ".*截止日.*计划日"),
+  });
+  await expect(marker).toBeVisible();
+  const overflow = page.locator(".timeline-overflow summary").first();
+  await expect(overflow).toHaveText(/另有 [34] 项/);
+  await overflow.click();
+  await expect(
+    page.getByRole("button", { name: new RegExp(`同日测试 4.*${today}`) }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "主线", exact: true })
+    .selectOption(project);
+  await expect(page.getByRole("heading", { name: "更远计划" })).toHaveCount(0);
+  await page
+    .getByRole("combobox", { name: "主线", exact: true })
+    .selectOption("");
+  await page
+    .locator(".timeline-aux summary")
+    .filter({ hasText: futureDay.slice(0, 7) })
+    .click();
+  await expect(
+    page.getByRole("button", { name: new RegExp(`跨年安排.*${futureDay}`) }),
+  ).toBeVisible();
+  await page
+    .locator(".timeline-aux summary")
+    .filter({ hasText: "待定日期" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: pending.title, exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "30 日", exact: true }).click();
+  await expect(marker).toBeVisible();
+  await page.getByRole("button", { name: "7 日", exact: true }).click();
+  await page.screenshot({
+    path: testInfo.outputPath("timeline.png"),
+    animations: "disabled",
+  });
+  await marker.click();
+  await page.getByRole("button", { name: "调整计划日", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "清除", exact: true })
+    .click();
+  const currentItem = async () =>
+    (await boot()).items.find((item: { id: string }) => item.id === id);
+  await expect.poll(async () => (await currentItem()).plannedDate).toBeNull();
+  expect((await currentItem()).dueDate).toBe(today);
 });

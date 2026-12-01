@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { request } from "./api.ts";
 
 export function useResource<T>(path: string | null, revision = 0, delay = 0) {
@@ -9,6 +9,7 @@ export function useResource<T>(path: string | null, revision = 0, delay = 0) {
   }>();
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const retryRequest = useCallback(() => setRetry((value) => value + 1), []);
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
@@ -19,7 +20,11 @@ export function useResource<T>(path: string | null, revision = 0, delay = 0) {
         if (!controller.signal.aborted) setResult({ path, data });
       } catch (error) {
         if (!controller.signal.aborted)
-          setResult({ path, error: (error as Error).message });
+          setResult((previous) => ({
+            path,
+            error: (error as Error).message,
+            data: previous?.path === path ? previous.data : undefined,
+          }));
       } finally {
         clearTimeout(spinner);
         if (!controller.signal.aborted) setLoading(false);
@@ -35,6 +40,6 @@ export function useResource<T>(path: string | null, revision = 0, delay = 0) {
     data: result?.path === path ? result?.data : undefined,
     error: result?.path === path ? result?.error : undefined,
     loading,
-    retry: () => setRetry((value) => value + 1),
+    retry: retryRequest,
   };
 }

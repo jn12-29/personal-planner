@@ -151,6 +151,12 @@ function undo(
   m.db
     .prepare("UPDATE operations SET undoable = 0 WHERE id = ?")
     .run(payload.targetId);
+  if (agentUndo)
+    m.db
+      .prepare(
+        "UPDATE change_sets SET data = json_set(data, '$.state', 'undone') WHERE command_id = ? AND state = 'applied'",
+      )
+      .run(payload.targetId);
   return payload.kind === "redo" ? "已重做" : "已撤销";
 }
 
@@ -201,7 +207,7 @@ function bulk(m: Mutation, payload: Extract<ParsedPayload, { kind: "bulk" }>) {
   const invalid: NonNullable<PlannerError["details"]["invalid"]> = [];
   const accepted: string[] = [];
   for (const { id, item } of list) {
-    const part = new Mutation(m.db, m.revision, m.time);
+    const part = new Mutation(m.db, m.revision, m.time, m.newId);
     m.db.exec("SAVEPOINT bulk_item");
     try {
       applyItem(part, { ...payload.action, id } as SingleCommand);
@@ -251,6 +257,35 @@ function apply(m: Mutation, envelope: CommandEnvelope, expiration: string) {
     return "已应用 Agent 变更";
   }
   if (payload.kind === "bulk") return bulk(m, payload);
+  if (payload.kind === "recordOrganize") {
+    const record = getRecord(m.db, payload.id);
+    if (!record || record.deletedAt) reject("NOT_FOUND", "无法整理这条记录。");
+    for (const action of payload.create) {
+      applyItem(m, action);
+      applyRecord(
+        m,
+        {
+          kind: "recordLink",
+          id: record.id,
+          itemId: action.id,
+          role: "source",
+        },
+        "user",
+      );
+    }
+    for (const link of payload.links)
+      applyRecord(m, { kind: "recordLink", id: record.id, ...link }, "user");
+    return applyRecord(
+      m,
+      {
+        kind: "recordUpdate",
+        id: record.id,
+        fields: { triaged: true },
+        base: { triaged: record.triaged },
+      },
+      "user",
+    );
+  }
   if (payload.kind.startsWith("record"))
     return applyRecord(m, payload as RecordCommand, "user");
   if (payload.kind === "settings") {
@@ -278,12 +313,13 @@ export function runAgentCommand(
   db: DatabaseSync,
   route: "preview" | "apply" | "undo",
   request: unknown,
+  observe?: (result: CommandResult, changes: MutationLog) => void,
 ) {
   const envelope =
     route === "undo"
       ? parseCommand(agentUndoSchema, request)
       : parseCommand(agentBatchSchema, request);
-  return executeCommand(db, envelope, new Date(), route === "preview");
+  return executeCommand(db, envelope, new Date(), route === "preview", observe);
 }
 
 function parseCommand<T>(schema: z.ZodType<T>, request: unknown): T {
@@ -301,6 +337,7 @@ function executeCommand(
   envelope: CommandEnvelope,
   now: Date,
   preview = false,
+  observe?: (result: CommandResult, changes: MutationLog) => void,
 ): CommandResult {
   const payload = envelope.payload;
   const hash = createHash("sha256")
@@ -354,7 +391,22 @@ function executeCommand(
       }
 
       const revision = snapshot.revision + 1;
-      const m = new Mutation(db, revision, time);
+      let sequence = 0;
+      const m = new Mutation(db, revision, time, () => {
+        const hash = createHash("sha256")
+          .update(envelope.commandId + ":" + sequence++)
+          .digest();
+        hash[6] = (hash[6] & 0x0f) | 0x40;
+        hash[8] = (hash[8] & 0x3f) | 0x80;
+        const value = hash.subarray(0, 16).toString("hex");
+        return [
+          value.slice(0, 8),
+          value.slice(8, 12),
+          value.slice(12, 16),
+          value.slice(16, 20),
+          value.slice(20),
+        ].join("-");
+      });
       const message = apply(m, envelope, expiration);
       m.assertInvariants();
       const hasChange =
@@ -381,6 +433,8 @@ function executeCommand(
           },
         }),
       };
+      const logged = observe || undoable ? m.log() : undefined;
+      observe?.(result, logged!);
       if (preview) return { ...result, undoId: null };
       db.prepare(
         `
@@ -395,7 +449,7 @@ function executeCommand(
         revision,
         time,
         JSON.stringify(result),
-        undoable ? JSON.stringify(m.log()) : null,
+        undoable ? JSON.stringify(logged) : null,
         Number(undoable),
       );
       db.prepare("UPDATE meta SET revision = ? WHERE id = 1").run(revision);

@@ -9,9 +9,10 @@ import { getItem, head, settings, type SqlRow } from "./db.ts";
 import { conflict, reject } from "./errors.ts";
 import type { Mutation } from "./mutation.ts";
 
-const dataSelect =
-  "SELECT records.data, (SELECT json_group_array(json_object('itemId', item_id, 'role', role)) " +
-  "FROM (SELECT item_id, role FROM record_links WHERE record_id = records.id ORDER BY item_id)) AS links FROM records";
+const recordColumns =
+  "records.data, (SELECT json_group_array(json_object('itemId', item_id, 'role', role)) " +
+  "FROM (SELECT item_id, role FROM record_links WHERE record_id = records.id ORDER BY item_id)) AS links";
+const dataSelect = "SELECT " + recordColumns + " FROM records";
 
 const unpack = (row: SqlRow): PlannerRecord => ({
   ...JSON.parse(String(row.data)),
@@ -28,6 +29,15 @@ export const allRecords = (db: DatabaseSync) =>
     .prepare(dataSelect + " ORDER BY id")
     .all()
     .map(unpack);
+
+export const inboxRecordCount = (db: DatabaseSync) =>
+  Number(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM records WHERE deleted_at IS NULL AND triaged = 0",
+      )
+      .get()!.n,
+  );
 
 export function writeRecord(db: DatabaseSync, record: PlannerRecord) {
   const { links, ...data } = record;
@@ -62,28 +72,32 @@ export function recordPage(
     offset?: number;
     limit?: number;
     dateField?: "occurrence";
+    bodyLimit?: number;
   } = {},
 ) {
   const clauses = [
     options.scope === "trash" ? "deleted_at IS NOT NULL" : "deleted_at IS NULL",
   ];
   const bindings: SQLInputValue[] = [];
+  const query = options.query?.toLowerCase().normalize("NFC");
   const timezone = settings(db).timezone ?? "UTC";
   if (options.scope === "inbox") clauses.push("triaged = 0");
   if (options.itemId) {
     clauses.push(
-      "id IN (WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT i.id FROM items i JOIN branch b ON i.parent_id = b.id WHERE i.deleted_at IS NULL) SELECT record_id FROM record_links JOIN branch ON item_id = branch.id)",
+      "id IN (WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT i.id FROM branch b CROSS JOIN items i ON i.parent_id = b.id WHERE i.deleted_at IS NULL) SELECT record_id FROM record_links JOIN branch ON item_id = branch.id)",
     );
     bindings.push(options.itemId);
   }
-  if (options.query) {
+  if (query) {
     db.function("planner_normalize", (value) =>
       String(value).toLowerCase().normalize("NFC"),
     );
-    clauses.push(
-      "(instr(planner_normalize(body), ?) > 0 OR EXISTS (SELECT 1 FROM record_links JOIN items ON items.id = item_id WHERE record_id = records.id AND instr(planner_normalize(items.title), ?) > 0))",
-    );
-    const query = options.query.toLowerCase().normalize("NFC");
+    clauses.push(`(instr(planner_normalize(body), ?) > 0 OR id IN (
+      WITH RECURSIVE matches(id) AS (
+        SELECT id FROM items WHERE instr(planner_normalize(title), ?) > 0
+        UNION SELECT i.id FROM matches m CROSS JOIN items i ON i.parent_id=m.id
+      ) SELECT record_id FROM record_links JOIN matches ON item_id=matches.id
+    ))`);
     bindings.push(query, query);
   }
   if (options.from || options.to) {
@@ -105,19 +119,40 @@ export function recordPage(
     }
   }
   const where = " WHERE " + clauses.join(" AND ");
-  const total = Number(
-    db
-      .prepare("SELECT count(*) AS count FROM records" + where)
-      .get(...bindings)!.count,
-  );
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 50;
-  const rows = db
-    .prepare(
-      dataSelect + where + " ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
-    )
-    .all(...bindings, limit, offset)
-    .map(unpack);
+  const order = " ORDER BY created_at DESC, id LIMIT ? OFFSET ?";
+  const selectPage = query
+    ? `SELECT ${recordColumns}, page.total FROM (
+        SELECT id, count(*) OVER () AS total FROM records${where}${order}
+      ) AS page JOIN records ON records.id = page.id ORDER BY records.created_at DESC, records.id`
+    : dataSelect + where + order;
+  const results = db.prepare(selectPage).all(...bindings, limit, offset);
+  const total =
+    query && (results.length || !offset)
+      ? Number(results[0]?.total ?? 0)
+      : Number(
+          db
+            .prepare("SELECT count(*) AS count FROM records" + where)
+            .get(...bindings)!.count,
+        );
+  const rows = results.map((row) => {
+    const record = unpack(row);
+    const match = query
+      ? record.body.toLowerCase().normalize("NFC").indexOf(query)
+      : -1;
+    const start = Math.max(0, match - 42);
+    const excerpt =
+      (start ? "…" : "") + record.body.slice(start, start + 180).trimEnd();
+    const truncated =
+      options.bodyLimit !== undefined && record.body.length > options.bodyLimit;
+    return {
+      ...record,
+      body: truncated ? record.body.slice(0, options.bodyLimit) : record.body,
+      truncated,
+      excerpt,
+    };
+  });
   return {
     ...head(db),
     rows,

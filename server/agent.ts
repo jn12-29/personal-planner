@@ -21,6 +21,7 @@ import { plannerReads } from "./planner-reads.ts";
 import { bootstrap } from "./queries.ts";
 import { recordPage } from "./records.ts";
 import { memoryMarkdown } from "./workspace-context.ts";
+import { changeRoutes, changeSchemas } from "./change-routes.ts";
 
 const writes = ["preview", "apply", "undo"] as const;
 
@@ -31,6 +32,7 @@ export function agentRoutes(
 ) {
   const routes = express.Router();
   routes.use(plannerReads(db));
+  routes.use(changeRoutes(db));
   routes.get("/describe", (_req, res) =>
     res.json({
       apiVersion: 1,
@@ -47,16 +49,32 @@ export function agentRoutes(
         "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID",
         "/context/:id?limit=25&offset=0&depth=4",
         "/memory.md?days=7|30&item=UUID",
-        "/agent-activity?offset=0",
+        "/changes/current",
+        "/changes/:id",
       ].map((path) => prefix + path),
       writes: {
         preview: { path: prefix + "/preview", schema: "batch" },
         apply: { path: prefix + "/apply", schema: "batch" },
         undo: { path: prefix + "/undo", schema: "undo" },
+        changesLoad: { path: prefix + "/changes/load", schema: "changeLoad" },
+        changesDraft: {
+          path: prefix + "/changes/:id/draft",
+          schema: "changeDraft",
+        },
+        changesPreview: {
+          path: prefix + "/changes/:id/preview",
+          schema: "changeSelection",
+        },
+        changesApply: {
+          path: prefix + "/changes/:id/apply",
+          schema: "changeSelection",
+        },
+        changesDiscard: { path: prefix + "/changes/:id/discard" },
       },
       schemas: {
         batch: z.toJSONSchema(agentBatchSchema, { io: "input" }),
         undo: z.toJSONSchema(agentUndoSchema, { io: "input" }),
+        ...changeSchemas,
       },
     }),
   );
@@ -66,15 +84,13 @@ export function agentRoutes(
     const limit = integer(req.query.limit, 12);
     if (!itemId.success || ![7, 30].includes(days) || limit < 1 || limit > 50)
       reject("BAD_QUERY", "快照范围无效。");
-    res
-      .type("text/markdown")
-      .send(
-        memoryMarkdown(db, packageInfo.version, {
-          itemId: itemId.data,
-          days,
-          limit,
-        }),
-      );
+    res.type("text/markdown").send(
+      memoryMarkdown(db, packageInfo.version, {
+        itemId: itemId.data,
+        days,
+        limit,
+      }),
+    );
   });
   routes.get("/workspace", (req, res) => {
     const scope = req.query.scope ?? "active";
@@ -97,7 +113,7 @@ export function agentRoutes(
         version: packageInfo.version,
         settings: settings(db),
         items: items(db, where),
-        records: recordPage(db, { scope: "inbox", limit: 50 }),
+        records: recordPage(db, { scope: "inbox", limit: 50, bodyLimit: 1200 }),
       });
     } else {
       const limit = integer(req.query.limit, 50);
@@ -129,7 +145,14 @@ export function agentRoutes(
         total,
         nextOffset: offset + rows.length < total ? offset + rows.length : null,
         ...(scope === "inbox"
-          ? { records: recordPage(db, { scope: "inbox", offset, limit }) }
+          ? {
+              records: recordPage(db, {
+                scope: "inbox",
+                offset,
+                limit,
+                bodyLimit: 1200,
+              }),
+            }
           : {}),
       });
     }

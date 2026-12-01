@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   active,
   editableFields,
@@ -68,7 +67,7 @@ function repeat(m: Mutation, item: Item, rule: Recurrence | null) {
     reject("REPEAT_LEAF", "有子事项的事项不能重复。");
   if (rule.endDate && rule.endDate < item.plannedDate)
     reject("REPEAT_END", "结束日须在本次计划日或之后。");
-  const seriesId = previous?.id ?? randomUUID();
+  const seriesId = previous?.id ?? m.newId();
   m.putSeries(seriesId, {
     id: seriesId,
     rule,
@@ -169,7 +168,7 @@ function advance(
   const parentId = needParent ? null : item.parentId;
   m.put({
     ...item,
-    id: randomUUID(),
+    id: m.newId(),
     parentId,
     lifecycle: "open",
     attention: "none",
@@ -221,7 +220,7 @@ function ending(
       count: recurring.length,
     });
   }
-  const batchId = deleting ? randomUUID() : null;
+  const batchId = deleting ? m.newId() : null;
   for (const target of targets) {
     m.put(
       deleting
@@ -346,7 +345,7 @@ function copy(
     );
     if (command.subtree) {
       for (const child of m.children(source.id))
-        duplicate(child, randomUUID(), created.id, "none");
+        duplicate(child, m.newId(), created.id, "none");
     }
   }
   duplicate(
