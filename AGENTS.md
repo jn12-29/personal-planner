@@ -6,8 +6,9 @@
 - 访问控制置于所有页面、API 和静态资源之前。用 TCP 对端 IP 精确匹配白名单，校验 HTTP Host，要求写请求携带与目标一致的 Origin。GET 和 HEAD 保持只读。
 - 开发和生产使用独立数据目录。生产配置、实时数据库与历史快照保存在仓库外，部署地址、路径和 tailnet 权限由用户确认。网盘同步仅使用完成的快照。
 - 用户通过既有 Tailscale 地址和端口试用当前发布。交付试用时先创建生产快照，再更新原服务。自动化测试使用隔离数据。
-- 保持 `web/`、`server/`、`config/` 和 `deploy/macos/` 的职责清晰。代码、注释和标识符使用英文。运行方式或配置键变更时同步更新 README。
-- 用 `npm ci` 安装依赖，`npm test` 跑数据库与 API 测试，`npm run test:e2e` 在隔离目录构建并验收浏览器工作流。上线前按规格矩阵核对证据，使用临时数据库和测试数据验证恢复。
+- `web/` 负责界面和离线队列，`shared/` 定义命令与类型，`server/` 负责访问控制和数据变更。`config/` 与 `deploy/macos/` 存放部署样例。代码、注释和标识符使用英文。
+- 用 `npm ci` 安装依赖。改动后运行 `npm run typecheck`、`npm run lint` 与 `npm test`。浏览器变更运行 `npm run test:e2e`，首次运行前安装 Chromium 和 WebKit。使用临时数据库验证恢复，上线前核对 [验收报告](docs/ACCEPTANCE.md)。
+- README 面向使用者。运行方式或配置键变更时同步更新 [运维文档](docs/OPERATIONS.md)。
 
 ## 用 Computer Use 验证页面
 
