@@ -116,5 +116,20 @@
     "Non-allowlisted physical tailnet peer",
     "Remote HTTP RTT and physical phone rendering",
     "Screen-reader speech"
-  ]
+  ],
+  "production": {
+    "version": "1.1.0",
+    "schema": 3,
+    "productionLoopback": true,
+    "productionTailnetFromHost": true,
+    "sameWorkspaceAndAssets": true,
+    "businessDatabaseIntegrity": true,
+    "configurationUnchanged": true,
+    "legacySocketConfigured": true,
+    "timezoneConfigured": true,
+    "cutoverVerifiedSnapshot": true,
+    "funnelConfigured": false,
+    "nativeEdgeSettingsAndTimeline": true,
+    "standaloneCliOnHost": true
+  }
 }
