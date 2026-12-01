@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import packageInfo from "../package.json" with { type: "json" };
 import type { Bootstrap, HistoryScope } from "../shared/model.ts";
 import { idSchema } from "../shared/commands.ts";
+import { agentRoutes } from "./agent.ts";
 import { backupDatabase, backupStatus, type Storage } from "./backup.ts";
 import { runCommand } from "./commands.ts";
 import { PlannerError, reject } from "./errors.ts";
@@ -36,6 +37,7 @@ export function api(
     }),
   );
   router.use(jsonRequests);
+  router.use("/agent/v1", agentRoutes(db, mode, "/api/agent/v1"));
   router.use(plannerReads(db));
 
   router.get("/health", (_req, res) => {

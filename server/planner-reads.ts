@@ -2,18 +2,81 @@ import express from "express";
 import type { DatabaseSync } from "node:sqlite";
 import { idSchema } from "../shared/commands.ts";
 import type { SearchScope } from "../shared/model.ts";
+import { validDate } from "../shared/dates.ts";
 import { agentActivity } from "./agent-activity.ts";
 import { PlannerError, reject } from "./errors.ts";
 import { integer } from "./http-json.ts";
 import { details, review, search } from "./queries.ts";
+import { getRecord, recordPage } from "./records.ts";
+import { workspaceContext } from "./workspace-context.ts";
+
+export function dateQuery(value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !validDate(value))
+    reject("BAD_QUERY", "日期使用 YYYY-MM-DD 格式。");
+  return value;
+}
+
+function dateRange(query: Record<string, unknown>) {
+  const from = dateQuery(query.from);
+  const to = dateQuery(query.to);
+  if (from && to && from > to)
+    reject("BAD_QUERY", "起始日期不能晚于结束日期。");
+  return { from, to };
+}
 
 export function plannerReads(db: DatabaseSync) {
   const router = express.Router();
+  router.get("/context/:id", (req, res) => {
+    const id = idSchema.safeParse(req.params.id);
+    const limit = integer(req.query.limit, 25);
+    const depth = integer(req.query.depth, 4);
+    if (!id.success || limit < 1 || limit > 100 || depth > 32)
+      reject("BAD_QUERY", "主线或分页参数无效。");
+    res.json(
+      workspaceContext(db, id.data, {
+        ...dateRange(req.query),
+        limit,
+        depth,
+        offset: integer(req.query.offset),
+      }),
+    );
+  });
   router.get("/items/:id", (req, res) => {
     const id = idSchema.safeParse(req.params.id);
     const item = id.success ? details(db, id.data) : null;
     if (!item) throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
     res.json(item);
+  });
+  router.get("/records/:id", (req, res) => {
+    const id = idSchema.safeParse(req.params.id);
+    const record = id.success ? getRecord(db, id.data) : null;
+    if (!record) throw new PlannerError(404, "NOT_FOUND", "找不到该记录。");
+    res.json(record);
+  });
+  router.get("/records", (req, res) => {
+    const scope = req.query.scope ?? "active";
+    const query = req.query.q ?? "";
+    if (
+      (scope !== "active" && scope !== "inbox" && scope !== "trash") ||
+      typeof query !== "string" ||
+      query.length > 512
+    )
+      reject("BAD_QUERY", "记录查询参数无效。");
+    const itemId = idSchema.optional().safeParse(req.query.item);
+    const limit = integer(req.query.limit, 30);
+    if (!itemId.success || limit < 1 || limit > 100)
+      reject("BAD_QUERY", "记录范围或分页参数无效。");
+    res.json(
+      recordPage(db, {
+        scope,
+        query: query.trim(),
+        itemId: itemId.data,
+        ...dateRange(req.query),
+        limit,
+        offset: integer(req.query.offset),
+      }),
+    );
   });
   router.get("/search", (req, res) => {
     const scope = req.query.scope ?? "active";
@@ -25,14 +88,58 @@ export function plannerReads(db: DatabaseSync) {
     ) {
       reject("BAD_QUERY", "搜索参数无效。");
     }
-    res.json(
-      search(db, q.trim(), scope as SearchScope, integer(req.query.offset)),
-    );
+    const kind = req.query.type ?? "item";
+    if (kind !== "item" && kind !== "record" && kind !== "all")
+      reject("BAD_QUERY", "搜索类型无效。");
+    const offset = integer(req.query.offset);
+    const itemId = idSchema.optional().safeParse(req.query.item);
+    if (!itemId.success) reject("BAD_QUERY", "事项范围无效。");
+    const filters = { ...dateRange(req.query), itemId: itemId.data };
+    const results =
+      kind === "record"
+        ? { rows: [], total: 0 }
+        : search(db, q.trim(), scope as SearchScope, offset, filters);
+    const records =
+      kind === "item"
+        ? undefined
+        : recordPage(db, {
+            ...filters,
+            query: q.trim(),
+            scope: scope === "trash" ? "trash" : "active",
+            offset,
+            limit: 50,
+          });
+    res.json({ ...results, ...(records && { records }) });
   });
   router.get("/review", (req, res) => {
     const days = integer(req.query.days, 7);
     if (![7, 30].includes(days)) reject("BAD_QUERY", "时间范围无效。");
-    res.json(review(db, days));
+    const { from, to } = dateRange(req.query);
+    const itemId = idSchema.optional().safeParse(req.query.item);
+    const extended =
+      from ||
+      to ||
+      itemId.data ||
+      req.query.offset !== undefined ||
+      req.query.limit !== undefined;
+    const limit = integer(req.query.limit, 50);
+    if (!itemId.success || limit < 1 || limit > 100)
+      reject("BAD_QUERY", "回顾范围或分页参数无效。");
+    res.json(
+      review(
+        db,
+        days,
+        extended
+          ? {
+              from,
+              to,
+              itemId: itemId.data,
+              limit,
+              offset: integer(req.query.offset),
+            }
+          : {},
+      ),
+    );
   });
   router.get("/agent-activity", (req, res) => {
     res.json(agentActivity(db, integer(req.query.offset)));

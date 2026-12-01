@@ -11,6 +11,21 @@ Personal Planner 是用户规划的共享工作区。用户可以随时在网页
 
 ## 启动和发现
 
+有网页访问权限的设备可独立安装 CLI。用项目源码打包，将生成的 tarball 复制到目标设备。
+
+```sh
+npm pack ./cli
+npm install -g ./personal-planner-cli-1.0.0-rc.1.tgz
+planner config set server http://PLANNER_HOST:PORT
+planner doctor
+planner --help
+planner memory > memory.md
+```
+
+通过 `--server` 或 `PLANNER_SERVER` 可临时切换地址。远程 CLI 使用与网页相同的访问控制。请求的机器契约由 `planner describe --json` 返回。读取当前状态后再修改，磁盘上的 `memory.md` 是生成时的快照。
+
+### 宿主机调用
+
 在运行 Personal Planner 的 macOS 宿主机上，以服务所在的系统用户运行 Agent。开发服务默认启用。生产服务通过本地 YAML 的 `agent.enabled: true` 启用，配置后重启应用。CLI 省略 `--dev` 时使用默认生产配置，也可用 `--config /absolute/path/to/production.yaml`。开始写入前确认返回的 `mode`。
 
 ```sh

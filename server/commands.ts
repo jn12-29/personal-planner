@@ -20,6 +20,13 @@ import { getItem, getSeries, head, settings, transaction } from "./db.ts";
 import { PlannerError, conflict, reject } from "./errors.ts";
 import { applyItem } from "./item-commands.ts";
 import { Mutation, type MutationLog } from "./mutation.ts";
+import {
+  applyRecord,
+  getRecord,
+  linkedRecords,
+  recordSemantic,
+} from "./records.ts";
+import type { RecordCommand } from "../shared/records.ts";
 
 export const undoLifetime = 30 * 86_400_000;
 type CommandEnvelope = Envelope | z.output<typeof agentBatchSchema>;
@@ -62,6 +69,13 @@ function undo(
     from.items.filter(([, delta]) => !delta.before).map(([id]) => id),
   );
   const changes: Item[] = [];
+  const recordChanges = new Map(from.records ?? []);
+
+  for (const [id, delta] of recordChanges) {
+    const current = getRecord(m.db, id);
+    if (!equal(recordSemantic(current), recordSemantic(delta.after)))
+      conflict("UNDO_CONFLICT", "记录或关联已被修改。");
+  }
 
   for (const [id, delta] of from.items) {
     const current = getItem(m.db, id);
@@ -104,6 +118,16 @@ function undo(
       changes.push(delta.before);
     } else if (m.children(id, true).some((child) => !removals.has(child.id))) {
       conflict("UNDO_CONFLICT", "此事项已有其他子事项，请先查看分支。");
+    } else if (
+      linkedRecords(m.db, id).some(
+        (record) =>
+          !recordChanges.has(record.id) ||
+          recordChanges
+            .get(record.id)
+            ?.before?.links.some(({ itemId }) => itemId === id),
+      )
+    ) {
+      conflict("UNDO_CONFLICT", "这项事项后来关联了其他记录。");
     }
   }
 
@@ -122,6 +146,7 @@ function undo(
     (left, right) => Number(active(left)) - Number(active(right)),
   ))
     m.put(item);
+  for (const [id, { before }] of recordChanges) m.putRecord(id, before);
   if (from.settings) m.setPreferences(from.settings.before);
   m.db
     .prepare("UPDATE operations SET undoable = 0 WHERE id = ?")
@@ -214,7 +239,9 @@ function apply(m: Mutation, envelope: CommandEnvelope, expiration: string) {
   if (payload.kind === "agentBatch") {
     payload.actions.forEach((action, actionIndex) => {
       try {
-        applyItem(m, action);
+        if (action.kind.startsWith("record"))
+          applyRecord(m, action as RecordCommand, "agent");
+        else applyItem(m, action as SingleCommand);
       } catch (error) {
         if (error instanceof PlannerError)
           error.details.actionIndex = actionIndex;
@@ -224,6 +251,8 @@ function apply(m: Mutation, envelope: CommandEnvelope, expiration: string) {
     return "已应用 Agent 变更";
   }
   if (payload.kind === "bulk") return bulk(m, payload);
+  if (payload.kind.startsWith("record"))
+    return applyRecord(m, payload as RecordCommand, "user");
   if (payload.kind === "settings") {
     const existing = settings(m.db);
     const timezone =
@@ -305,9 +334,15 @@ function executeCommand(
       }
 
       const mergeable =
-        ["create", "update", "undo", "redo", "agentUndo"].includes(
-          payload.kind,
-        ) ||
+        [
+          "create",
+          "update",
+          "recordCreate",
+          "recordUpdate",
+          "undo",
+          "redo",
+          "agentUndo",
+        ].includes(payload.kind) ||
         (payload.kind === "settings" && payload.initialize);
       if (
         envelope.baseRevision > snapshot.revision ||
@@ -323,10 +358,14 @@ function executeCommand(
       const message = apply(m, envelope, expiration);
       m.assertInvariants();
       const hasChange =
-        m.itemChanges.size || m.seriesChanges.size || m.settingsChange;
+        m.itemChanges.size ||
+        m.seriesChanges.size ||
+        m.recordChanges.size ||
+        m.settingsChange;
       const undoable =
         !!hasChange &&
         payload.kind !== "permanent" &&
+        payload.kind !== "recordPermanent" &&
         payload.kind !== "agentUndo" &&
         !(payload.kind === "settings" && payload.initialize);
       const result: CommandResult = {

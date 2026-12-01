@@ -19,6 +19,8 @@ import {
   settings,
 } from "./db.ts";
 import { conflict, reject } from "./errors.ts";
+import { getRecord, linkedRecords, writeRecord } from "./records.ts";
+import type { PlannerRecord } from "../shared/records.ts";
 
 interface Delta<T> {
   before: T | null;
@@ -28,6 +30,7 @@ export interface MutationLog {
   items: [string, Delta<Item>][];
   series: [string, Delta<Series>][];
   settings?: { before: WorkspaceSettings; after: WorkspaceSettings };
+  records?: [string, Delta<PlannerRecord>][];
 }
 
 export class Mutation {
@@ -36,6 +39,7 @@ export class Mutation {
   readonly time: string;
   readonly itemChanges = new Map<string, Delta<Item>>();
   readonly seriesChanges = new Map<string, Delta<Series>>();
+  readonly recordChanges = new Map<string, Delta<PlannerRecord>>();
   settingsChange?: { before: WorkspaceSettings; after: WorkspaceSettings };
 
   constructor(db: DatabaseSync, revision: number, time: string) {
@@ -78,8 +82,26 @@ export class Mutation {
 
   remove(id: string) {
     const before = getItem(this.db, id);
+    for (const record of linkedRecords(this.db, id))
+      this.putRecord(record.id, {
+        ...record,
+        links: record.links.filter(({ itemId }) => itemId !== id),
+      });
     this.db.prepare("DELETE FROM items WHERE id = ?").run(id);
     this.record(this.itemChanges, id, { before, after: null });
+  }
+
+  putRecord(id: string, record: PlannerRecord | null, touch = true) {
+    const before = getRecord(this.db, id);
+    const after = record && {
+      ...record,
+      links: [...record.links].sort((a, b) => a.itemId.localeCompare(b.itemId)),
+      updatedAt: touch ? this.time : record.updatedAt,
+      revision: this.revision,
+    };
+    if (after) writeRecord(this.db, after);
+    else this.db.prepare("DELETE FROM records WHERE id = ?").run(id);
+    this.record(this.recordChanges, id, { before, after });
   }
 
   putSeries(id: string, after: Series | null) {
@@ -254,6 +276,8 @@ export class Mutation {
       this.record(this.itemChanges, id, change);
     for (const [id, change] of delta.seriesChanges)
       this.record(this.seriesChanges, id, change);
+    for (const [id, change] of delta.recordChanges)
+      this.record(this.recordChanges, id, change);
   }
 
   log(): MutationLog {
@@ -261,6 +285,7 @@ export class Mutation {
       items: [...this.itemChanges],
       series: [...this.seriesChanges],
       settings: this.settingsChange,
+      ...(this.recordChanges.size ? { records: [...this.recordChanges] } : {}),
     };
   }
 
@@ -281,6 +306,16 @@ export class Mutation {
         ? { childCounts: childCounts(this.db, [...parents]) }
         : {}),
       ...(this.settingsChange ? { settings: this.settingsChange.after } : {}),
+      ...(this.recordChanges.size
+        ? {
+            records: [...this.recordChanges.values()].flatMap(({ after }) =>
+              after ? [after] : [],
+            ),
+            removedRecords: [...this.recordChanges].flatMap(
+              ([id, { after }]) => (after ? [] : [id]),
+            ),
+          }
+        : {}),
     };
   }
 

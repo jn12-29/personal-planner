@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { serve } from "../server/http.js";
+import { freePort, temporary } from "./helpers.ts";
+
+const run = promisify(execFile);
+
+test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the browser", async () => {
+  const storage = await temporary();
+  const temporaryPrefix = join(storage.directory, "install");
+  const assets = join(storage.directory, "assets");
+  const config = {
+    ...storage,
+    bind: "127.0.0.1",
+    port: await freePort(),
+    allowedIps: ["127.0.0.1"],
+    hostnames: [],
+  };
+  const options = { assetDir: assets, autoBackup: false, signals: false };
+  let host: Awaited<ReturnType<typeof serve>> | undefined;
+  try {
+    await mkdir(assets);
+    await writeFile(join(assets, "index.html"), "<title>Fixture</title>");
+    const { stdout } = await run("npm", [
+      "pack",
+      "./cli",
+      "--pack-destination",
+      storage.directory,
+      "--silent",
+    ]);
+    const tarball = join(storage.directory, stdout.trim());
+    await run("npm", [
+      "install",
+      "-g",
+      "--offline",
+      "--no-audit",
+      "--no-fund",
+      "--prefix",
+      temporaryPrefix,
+      tarball,
+    ]);
+    const executable = join(temporaryPrefix, "bin", "planner");
+    const { PLANNER_SERVER: _existingServer, ...env } = process.env;
+    const cliOptions = {
+      cwd: storage.directory,
+      env: { ...env, XDG_CONFIG_HOME: storage.directory },
+    };
+    const cli = async (...args: string[]) =>
+      JSON.parse((await run(executable, args, cliOptions)).stdout);
+    const help = (await run(executable, ["apply", "--help"], cliOptions))
+      .stdout;
+    assert.match(help, /exact|same file and commandId/);
+
+    host = await serve(config, options);
+    const origin = host.origin;
+    await cli("config", "set", "server", origin);
+    const doctor = await cli("doctor");
+    assert.equal(doctor.mode, "production");
+    assert.equal(doctor.apiVersion, 1);
+    const describe = await cli("describe", "--json");
+    assert.equal(describe.writes.apply.path, "/api/agent/v1/apply");
+    const alpha = await cli(
+      "item",
+      "add",
+      "实测中文 + Quotes",
+      "--attention",
+      "next",
+    );
+    const beta = await cli("item", "add", "Second item");
+    const page = await cli("workspace", "active", "--limit", "1");
+    assert.equal(page.items.length, 1);
+    assert.equal(page.total, 2);
+    assert.equal(page.nextOffset, 1);
+
+    const snapshot = await (await fetch(origin + "/api/bootstrap")).json();
+    assert.equal(snapshot.epoch, page.epoch);
+    assert.equal(snapshot.revision, beta.revision);
+    assert.ok(
+      snapshot.items.some(
+        ({ title }: { title: string }) => title === "实测中文 + Quotes",
+      ),
+    );
+    const item = alpha.patch.items[0];
+    const envelope = {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: snapshot.epoch,
+      baseRevision: snapshot.revision,
+      payload: {
+        kind: "agentBatch",
+        summary: "Complete a fixture item",
+        actions: [{ kind: "complete", id: item.id }],
+      },
+    };
+    const crossOrigin = await fetch(origin + "/api/agent/v1/apply", {
+      method: "POST",
+      headers: {
+        Origin: "https://unlisted.example",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(envelope),
+    });
+    assert.equal(crossOrigin.status, 403);
+    const fakeHost = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        origin + "/api/agent/v1/describe",
+        { headers: { Host: "unlisted.example" } },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode!));
+        },
+      );
+      req.on("error", reject).end();
+    });
+    assert.equal(fakeHost, 403);
+    const planFile = join(storage.directory, "batch.json");
+    await writeFile(planFile, JSON.stringify(envelope));
+    assert.equal((await cli("preview", "--file", planFile)).preview, true);
+    assert.equal(
+      (await cli("workspace", "active")).revision,
+      snapshot.revision,
+    );
+    const submitted = await cli("apply", "--file", planFile);
+    assert.equal(submitted.patch.items[0].lifecycle, "done");
+    assert.deepEqual(await cli("apply", "--file", planFile), submitted);
+    const undone = await cli("undo", submitted.undoId);
+    assert.equal(undone.patch.items[0].lifecycle, "open");
+    const captured = await cli("capture", "待整理的实验现象。");
+    const recordId = captured.patch.records[0].id;
+    assert.equal(
+      (await cli("record", "show", recordId)).body,
+      "待整理的实验现象。",
+    );
+    assert.equal(
+      (await cli("workspace", "inbox")).records.rows[0].id,
+      recordId,
+    );
+    const memory = await fetch(origin + "/api/agent/v1/memory.md");
+    assert.match(memory.headers.get("content-type") ?? "", /^text\/markdown/);
+    assert.equal(memory.headers.get("cache-control"), "no-store");
+    assert.ok((await memory.text()).includes(recordId));
+    assert.ok(
+      (await run(executable, ["memory"], cliOptions)).stdout.includes(recordId),
+    );
+
+    await host.stop();
+    host = await serve({ ...config, allowedIps: ["100.64.0.2"] }, options);
+    for (const path of [
+      "/",
+      "/api/agent/v1/describe",
+      "/api/agent/v1/workspace",
+      "/api/agent/v1/memory.md",
+    ]) {
+      const rejected: Response = await fetch(host.origin + path, {
+        headers: { "X-Forwarded-For": "100.64.0.2" },
+      });
+      assert.equal(rejected.status, 403);
+    }
+    await assert.rejects(run(executable, ["doctor"], cliOptions), { code: 3 });
+  } finally {
+    await host?.stop();
+    await storage.dispose();
+  }
+});

@@ -4,6 +4,10 @@
 
 本报告含 `v1.0.0-rc.1` 的功能验收及 Personal Agent 接入后的复测结果。
 
+## 最新开发规格的隔离验证
+
+[最新规格](../design/DEVELOPMENT_SPEC.md#10-验收矩阵)采用 T01–T24。当前新增测试涵盖远程 CLI 安装与调用、共享访问边界、记录迁移与导出，以及 `memory.md` 的 HTTP 和 CLI 读取。运行 `npm test` 可复现，共 19 项通过。现有 Chromium 和 WebKit 回归共 25 项通过，1 项按引擎跳过。真实远端设备和新规格的完整网页工作流仍需验收。
+
 ## 环境与复现
 
 - 2026-12-01，Apple Silicon arm64，macOS 26.6.1，Node.js 26.0.0。隔离干净目录验证了 `npm ci`、生产构建和 Node.js 24.0.0 运行。

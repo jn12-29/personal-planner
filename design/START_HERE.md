@@ -2,7 +2,7 @@
 
 ## 交给 Coding Agent
 
-将整个文件夹复制到项目的 `design/` 目录。`PRODUCT_SPEC.md` 为正式产品需求与发布验收依据，`prototype.html` 与 01–09 PNG 为交互和视觉参考。
+先读 [最新开发规格](DEVELOPMENT_SPEC.md)，再查阅 [原产品规格](PRODUCT_SPEC.md) 中适用的业务规则和验收要求。`prototype.html` 与 01–09 PNG 提供交互和视觉参考。
 
 直接发送以下指令：
 

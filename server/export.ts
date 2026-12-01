@@ -24,6 +24,8 @@ import {
   transaction,
 } from "./db.ts";
 import { Mutation } from "./mutation.ts";
+import { allRecords } from "./records.ts";
+import { recordSchema, type PlannerRecord } from "../shared/records.ts";
 
 export const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
@@ -36,12 +38,13 @@ export function exportJson(db: DatabaseSync) {
       .prepare("SELECT body FROM recurrence_series ORDER BY id")
       .all()
       .map((row) => JSON.parse(String(row.body))),
+    records: allRecords(db),
   };
   return (
     JSON.stringify(
       {
         format: "xu.personal-planner",
-        version: 1,
+        version: 2,
         schemaVersion,
         exportedAt: new Date().toISOString(),
         checksum: digest(JSON.stringify(data)),
@@ -119,7 +122,40 @@ export function exportMarkdown(db: DatabaseSync) {
     "\n## 规划\n\n" +
     plan +
     "\n## 历史\n\n" +
-    history
+    history +
+    "\n## 记录\n\n" +
+    allRecords(db)
+      .filter(({ deletedAt }) => !deletedAt)
+      .map(
+        (record) =>
+          "### " +
+          record.createdAt +
+          " · " +
+          (record.source === "agent" ? "Agent" : "用户") +
+          "\n\n" +
+          "ID " +
+          record.id +
+          (record.occurredOn ? " · 发生于 " + record.occurredOn : "") +
+          "\n\n" +
+          (record.links.length
+            ? "关联事项 " +
+              record.links.map(({ itemId }) => itemId).join("、") +
+              "\n\n"
+            : "") +
+          (record.refs.length
+            ? "来源 " +
+              record.refs
+                .map(
+                  ({ type, id, revision }) =>
+                    type + " " + id + " @ " + revision,
+                )
+                .join("、") +
+              "\n\n"
+            : "") +
+          record.body +
+          "\n\n",
+      )
+      .join("")
   );
 }
 
@@ -169,8 +205,8 @@ const seriesSchema = z.strictObject({
 });
 const headerSchema = z.strictObject({
   format: z.literal("xu.personal-planner"),
-  version: z.literal(1),
-  schemaVersion: z.literal(schemaVersion),
+  version: z.union([z.literal(1), z.literal(2)]),
+  schemaVersion: z.number().int().min(1).max(schemaVersion),
   exportedAt: timestamp,
   checksum: z.string().regex(/^[a-f0-9]{64}$/),
   data: z.unknown(),
@@ -182,6 +218,7 @@ const dataSchema = z.strictObject({
   }),
   items: z.array(itemSchema),
   series: z.array(seriesSchema),
+  records: z.array(recordSchema).default([]),
 });
 
 export function importJson(db: DatabaseSync, input: string) {
@@ -192,12 +229,15 @@ export function importJson(db: DatabaseSync, input: string) {
     settings: WorkspaceSettings;
     items: Item[];
     series: Series[];
+    records: PlannerRecord[];
   } = dataSchema.parse(envelope.data);
   if (
     new Set(content.items.map((item) => item.id)).size !==
       content.items.length ||
     new Set(content.series.map((rule) => rule.id)).size !==
-      content.series.length
+      content.series.length ||
+    new Set(content.records.map((record) => record.id)).size !==
+      content.records.length
   ) {
     throw new Error("Export contains duplicate IDs.");
   }
@@ -207,6 +247,8 @@ export function importJson(db: DatabaseSync, input: string) {
     mutation.setPreferences(content.settings);
     for (const series of content.series) mutation.putSeries(series.id, series);
     for (const item of content.items) mutation.put(item, false);
+    for (const record of content.records)
+      mutation.putRecord(record.id, record, false);
     mutation.assertInvariants();
     integrity(db);
   });

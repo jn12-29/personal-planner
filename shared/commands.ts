@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { attentions, periods } from "./model.ts";
 import { validDate, validTimezone } from "./dates.ts";
+import { recordCommandSchema, reversibleRecordCommands } from "./records.ts";
 
 export const idSchema = z.uuid();
 const title = z
@@ -100,6 +101,7 @@ const batchAction = z.union([
 
 export const payloadSchema = z.union([
   singleCommandSchema,
+  recordCommandSchema,
   z.strictObject({
     kind: z.literal("bulk"),
     ids: z
@@ -135,7 +137,10 @@ export const agentBatchSchema = commandIdentity.extend({
   payload: z.strictObject({
     kind: z.literal("agentBatch"),
     summary: z.string().trim().min(1).max(200),
-    actions: z.array(z.union(reversibleItemCommands)).min(1).max(100),
+    actions: z
+      .array(z.union([...reversibleItemCommands, ...reversibleRecordCommands]))
+      .min(1)
+      .max(100),
   }),
 });
 

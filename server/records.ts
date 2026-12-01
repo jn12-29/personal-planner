@@ -1,0 +1,220 @@
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { localDay } from "../shared/dates.ts";
+import {
+  recordEditable,
+  type PlannerRecord,
+  type RecordCommand,
+} from "../shared/records.ts";
+import { getItem, head, settings, type SqlRow } from "./db.ts";
+import { conflict, reject } from "./errors.ts";
+import type { Mutation } from "./mutation.ts";
+
+const dataSelect =
+  "SELECT records.data, (SELECT json_group_array(json_object('itemId', item_id, 'role', role)) " +
+  "FROM (SELECT item_id, role FROM record_links WHERE record_id = records.id ORDER BY item_id)) AS links FROM records";
+
+const unpack = (row: SqlRow): PlannerRecord => ({
+  ...JSON.parse(String(row.data)),
+  links: JSON.parse(String(row.links)),
+});
+
+export const getRecord = (db: DatabaseSync, id: string) => {
+  const row = db.prepare(dataSelect + " WHERE id = ?").get(id);
+  return row ? unpack(row) : null;
+};
+
+export const allRecords = (db: DatabaseSync) =>
+  db
+    .prepare(dataSelect + " ORDER BY id")
+    .all()
+    .map(unpack);
+
+export function writeRecord(db: DatabaseSync, record: PlannerRecord) {
+  const { links, ...data } = record;
+  db.prepare(
+    "INSERT INTO records(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+  ).run(record.id, JSON.stringify(data));
+  db.prepare("DELETE FROM record_links WHERE record_id = ?").run(record.id);
+  const insert = db.prepare(
+    "INSERT INTO record_links(record_id,item_id,role) VALUES (?,?,?)",
+  );
+  for (const { itemId, role } of links) insert.run(record.id, itemId, role);
+}
+
+export function linkedRecords(db: DatabaseSync, itemId: string) {
+  return db
+    .prepare(
+      dataSelect +
+        " WHERE id IN (SELECT record_id FROM record_links WHERE item_id = ?)",
+    )
+    .all(itemId)
+    .map(unpack);
+}
+
+export function recordPage(
+  db: DatabaseSync,
+  options: {
+    scope?: "inbox" | "active" | "trash";
+    query?: string;
+    itemId?: string;
+    from?: string;
+    to?: string;
+    offset?: number;
+    limit?: number;
+    dateField?: "occurrence";
+  } = {},
+) {
+  const clauses = [
+    options.scope === "trash" ? "deleted_at IS NOT NULL" : "deleted_at IS NULL",
+  ];
+  const bindings: SQLInputValue[] = [];
+  const timezone = settings(db).timezone ?? "UTC";
+  if (options.scope === "inbox") clauses.push("triaged = 0");
+  if (options.itemId) {
+    clauses.push(
+      "id IN (WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT i.id FROM items i JOIN branch b ON i.parent_id = b.id WHERE i.deleted_at IS NULL) SELECT record_id FROM record_links JOIN branch ON item_id = branch.id)",
+    );
+    bindings.push(options.itemId);
+  }
+  if (options.query) {
+    db.function("planner_normalize", (value) =>
+      String(value).toLowerCase().normalize("NFC"),
+    );
+    clauses.push(
+      "(instr(planner_normalize(body), ?) > 0 OR EXISTS (SELECT 1 FROM record_links JOIN items ON items.id = item_id WHERE record_id = records.id AND instr(planner_normalize(items.title), ?) > 0))",
+    );
+    const query = options.query.toLowerCase().normalize("NFC");
+    bindings.push(query, query);
+  }
+  if (options.from || options.to) {
+    db.function("planner_local_day", (value) =>
+      localDay(new Date(String(value)), timezone),
+    );
+    const created = "planner_local_day(created_at)";
+    const date =
+      options.dateField === "occurrence"
+        ? "coalesce(occurred_on, " + created + ")"
+        : created;
+    if (options.from) {
+      clauses.push(date + " >= ?");
+      bindings.push(options.from);
+    }
+    if (options.to) {
+      clauses.push(date + " <= ?");
+      bindings.push(options.to);
+    }
+  }
+  const where = " WHERE " + clauses.join(" AND ");
+  const total = Number(
+    db
+      .prepare("SELECT count(*) AS count FROM records" + where)
+      .get(...bindings)!.count,
+  );
+  const offset = options.offset ?? 0;
+  const limit = options.limit ?? 50;
+  const rows = db
+    .prepare(
+      dataSelect + where + " ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
+    )
+    .all(...bindings, limit, offset)
+    .map(unpack);
+  return {
+    ...head(db),
+    rows,
+    total,
+    nextOffset: offset + rows.length < total ? offset + rows.length : null,
+  };
+}
+
+export function recordSemantic(record: PlannerRecord | null) {
+  if (!record) return null;
+  const { updatedAt: _updatedAt, revision: _revision, ...rest } = record;
+  return rest;
+}
+
+export function applyRecord(
+  m: Mutation,
+  command: RecordCommand,
+  source: PlannerRecord["source"],
+) {
+  const prior = getRecord(m.db, command.id);
+  if (command.kind === "recordCreate") {
+    if (prior) conflict("ITEM_EXISTS", "已有同一 ID 的记录。");
+    const { kind: _kind, ...data } = command;
+    if (
+      new Set(data.links.map(({ itemId }) => itemId)).size !== data.links.length
+    )
+      reject("DUPLICATE_LINK", "同一事项只需关联一次。");
+    for (const { itemId } of data.links)
+      if (m.item(itemId).deletedAt)
+        reject("INACTIVE", "关联事项已移入回收站。");
+    for (const ref of data.refs) {
+      const object =
+        ref.type === "item" ? getItem(m.db, ref.id) : getRecord(m.db, ref.id);
+      if (!object || object.deletedAt || object.revision !== ref.revision)
+        conflict("SOURCE_CHANGED", "来源已变动，请重新读取。");
+    }
+    m.putRecord(command.id, {
+      ...data,
+      source,
+      createdAt: m.time,
+      updatedAt: m.time,
+      revision: m.revision,
+      deletedAt: null,
+    });
+    return data.triaged ? "已保存记录" : "已记下，待整理";
+  }
+  if (!prior) reject("NOT_FOUND", "找不到该记录。");
+  if (command.kind === "recordRestore" || command.kind === "recordPermanent") {
+    if (!prior.deletedAt) reject("NOT_TRASHED", "记录不在回收站。");
+    const restore = command.kind === "recordRestore";
+    m.putRecord(prior.id, restore ? { ...prior, deletedAt: null } : null);
+    if (!restore)
+      m.db
+        .prepare(
+          `
+      UPDATE operations SET result = NULL, changes = NULL, undoable = 0
+      WHERE EXISTS (SELECT 1 FROM json_each(operations.changes,'$.records') WHERE json_extract(value, '$[0]') = ?)
+    `,
+        )
+        .run(prior.id);
+    return restore ? "已恢复记录" : "已永久删除记录";
+  }
+  if (prior.deletedAt) reject("INACTIVE", "记录已移入回收站。");
+  if (command.kind === "recordTrash") {
+    m.putRecord(prior.id, { ...prior, deletedAt: m.time });
+    return "已移入回收站";
+  }
+  if (command.kind === "recordLink") {
+    if (command.role && m.item(command.itemId).deletedAt)
+      reject("INACTIVE", "关联事项已移入回收站。");
+    const links = prior.links.filter(({ itemId }) => itemId !== command.itemId);
+    if (command.role)
+      links.push({ itemId: command.itemId, role: command.role });
+    if (links.length > 100)
+      reject("TOO_MANY_LINKS", "每条记录最多关联 100 项。");
+    m.putRecord(prior.id, { ...prior, links });
+    return command.role ? "已关联事项" : "已清除关联";
+  }
+  if (command.kind === "recordUpdate") {
+    const { fields, base } = command;
+    const keys = recordEditable.filter((key) => key in fields);
+    const conflicts = keys.filter(
+      (key) =>
+        !(key in base) ||
+        (prior[key] !== base[key] && prior[key] !== fields[key]),
+    );
+    if (conflicts.length)
+      conflict("RECORD_CONFLICT", "这条记录已被修改。", {
+        recordConflict: {
+          id: prior.id,
+          revision: prior.revision,
+          fields: Object.fromEntries(conflicts.map((key) => [key, prior[key]])),
+        },
+      });
+    if (keys.some((key) => fields[key] !== prior[key]))
+      m.putRecord(prior.id, { ...prior, ...fields });
+    return fields.triaged ? "已整理记录" : "已保存记录";
+  }
+  return reject("INVALID_COMMAND", "无法处理记录命令。");
+}

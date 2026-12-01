@@ -1,0 +1,17 @@
+{
+  "name": "@personal-planner/cli",
+  "version": "1.0.0-rc.1",
+  "private": true,
+  "type": "module",
+  "description": "Command-line client for a self-hosted Personal Planner workspace",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "planner": "planner.js"
+  },
+  "files": [
+    "planner.js",
+    "help.js"
+  ]
+}

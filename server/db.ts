@@ -13,7 +13,10 @@ import type {
   WorkspaceSettings,
 } from "../shared/model.ts";
 
-const migrations = [new URL("./migrations/001-initial.sql", import.meta.url)];
+const migrations = [
+  new URL("./migrations/001-initial.sql", import.meta.url),
+  new URL("./migrations/002-records.sql", import.meta.url),
+];
 export const schemaVersion = migrations.length;
 export const timeout = 5_000;
 const defaults: WorkspaceSettings = { timezone: null, theme: "system" };

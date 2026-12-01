@@ -35,5 +35,7 @@ backup-status.json
 access-*.jsonl
 personal-planner.json
 personal-planner.md
+memory.md
+personal-planner-cli-*.tgz
 
 /PersonalPlanner-Design-v1.zip

@@ -18,8 +18,22 @@ import {
   items,
   settings,
 } from "./db.ts";
+import { recordPage } from "./records.ts";
 
 export const pageSize = 50;
+
+export function branchIds(db: DatabaseSync, id: string) {
+  return new Set(
+    db
+      .prepare(
+        `WITH RECURSIVE branch(id) AS (
+    SELECT ? UNION ALL SELECT i.id FROM items i JOIN branch b ON i.parent_id = b.id
+  ) SELECT id FROM branch`,
+      )
+      .all(id)
+      .map((row) => String(row.id)),
+  );
+}
 
 export function bootstrap(
   db: DatabaseSync,
@@ -123,10 +137,13 @@ export function search(
   q: string,
   scope: SearchScope,
   offset: number,
+  filters: { itemId?: string; from?: string; to?: string } = {},
 ) {
   const path = paths(db);
   const query = q.toLowerCase().normalize("NFC");
   const rows: { row: ResultRow; weight: number }[] = [];
+  const allowed = filters.itemId ? branchIds(db, filters.itemId) : null;
+  const timezone = settings(db).timezone ?? "UTC";
   const clause =
     scope === "active"
       ? activeSql
@@ -134,6 +151,18 @@ export function search(
         ? "deleted_at IS NOT NULL"
         : "deleted_at IS NULL AND lifecycle IN ('done','cancelled')";
   for (const item of items(db, clause)) {
+    if (allowed && !allowed.has(item.id)) continue;
+    if (filters.from || filters.to) {
+      const date = localDay(
+        new Date(item.deletedAt ?? item.endedAt ?? item.updatedAt),
+        timezone,
+      );
+      if (
+        (filters.from && date < filters.from) ||
+        (filters.to && date > filters.to)
+      )
+        continue;
+    }
     const parent = path(item.parentId);
     const title = item.title.toLowerCase().normalize("NFC");
     const weight = !query
@@ -220,20 +249,36 @@ export function history(
   };
 }
 
-export function review(db: DatabaseSync, days: number) {
+export function review(
+  db: DatabaseSync,
+  days: number,
+  filter: {
+    from?: string;
+    to?: string;
+    itemId?: string;
+    offset?: number;
+    limit?: number;
+  } = {},
+) {
   const timezone = settings(db).timezone ?? "UTC";
   const today = todayIn(timezone);
-  const start = addDays(today, 1 - days);
+  const start = filter.from ?? addDays(filter.to ?? today, 1 - days);
+  const end = filter.to ?? today;
   const staleBefore = addDays(today, -7);
   const path = paths(db);
   const rows: ResultRow[] = [];
   const stale: ResultRow[] = [];
+  const pending: ResultRow[] = [];
+  const allowed = filter.itemId ? branchIds(db, filter.itemId) : null;
   let inbox = 0;
   for (const item of items(
     db,
     "deleted_at IS NULL ORDER BY ended_at DESC, id",
   )) {
+    if (allowed && !allowed.has(item.id)) continue;
     if (active(item)) {
+      if (item.attention !== "inbox")
+        pending.push({ item, path: path(item.parentId) });
       if (item.attention === "inbox" && item.lifecycle === "open") inbox++;
       if (
         (item.attention === "now" || item.attention === "next") &&
@@ -241,9 +286,30 @@ export function review(db: DatabaseSync, days: number) {
       ) {
         stale.push({ item, path: path(item.parentId) });
       }
-    } else if (localDay(new Date(item.endedAt!), timezone) >= start) {
-      rows.push({ item, path: path(item.parentId) });
+    } else {
+      const date = localDay(new Date(item.endedAt!), timezone);
+      if (date >= start && date <= end)
+        rows.push({ item, path: path(item.parentId) });
     }
   }
-  return { rows, stale, inbox };
+  const offset = filter.offset ?? 0;
+  const limit = filter.limit ?? 50;
+  return {
+    rows:
+      filter.limit === undefined ? rows : rows.slice(offset, offset + limit),
+    total: rows.length,
+    stale: filter.limit === undefined ? stale : stale.slice(0, limit),
+    pending: pending.slice(0, limit),
+    inbox,
+    from: start,
+    to: end,
+    records: recordPage(db, {
+      from: start,
+      to: end,
+      itemId: filter.itemId,
+      offset,
+      limit,
+      dateField: "occurrence",
+    }),
+  };
 }

@@ -1,3 +1,5 @@
+import type { PlannerRecord } from "./records.ts";
+
 export const productName = "Personal Planner";
 export const attentions = ["inbox", "now", "next", "later", "none"] as const;
 export const lifecycles = ["open", "waiting", "done", "cancelled"] as const;
@@ -59,6 +61,8 @@ export interface Patch {
   removed: string[];
   settings?: WorkspaceSettings;
   childCounts?: Record<string, ChildCount>;
+  records?: PlannerRecord[];
+  removedRecords?: string[];
 }
 
 export interface ChildCount {
@@ -106,6 +110,11 @@ export interface CommandError {
   invalid?: { id: string; title: string; message: string }[];
   count?: number;
   actionIndex?: number;
+  recordConflict?: {
+    id: string;
+    revision: number;
+    fields: Partial<Pick<PlannerRecord, "body" | "occurredOn" | "triaged">>;
+  };
 }
 
 export type HistoryScope = "done" | "cancelled" | "trash";

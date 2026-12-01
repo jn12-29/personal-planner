@@ -6,39 +6,53 @@ import type { DatabaseSync } from "node:sqlite";
 import express from "express";
 import { z } from "zod";
 import packageInfo from "../package.json" with { type: "json" };
-import { agentBatchSchema, agentUndoSchema } from "../shared/commands.ts";
+import {
+  agentBatchSchema,
+  agentUndoSchema,
+  idSchema,
+} from "../shared/commands.ts";
 import { productName, type Bootstrap } from "../shared/model.ts";
 import { runAgentCommand } from "./commands.ts";
 import { agentSocketPath } from "./config.js";
-import { activeSql, head, items, settings } from "./db.ts";
+import { activeSql, childCounts, head, items, settings } from "./db.ts";
 import { reject } from "./errors.ts";
-import { formatError, jsonRequests, notFound } from "./http-json.ts";
+import { formatError, integer, jsonRequests, notFound } from "./http-json.ts";
 import { plannerReads } from "./planner-reads.ts";
 import { bootstrap } from "./queries.ts";
+import { recordPage } from "./records.ts";
+import { memoryMarkdown } from "./workspace-context.ts";
 
 const writes = ["preview", "apply", "undo"] as const;
 
-function dispatcher(db: DatabaseSync, mode: Bootstrap["mode"]) {
+export function agentRoutes(
+  db: DatabaseSync,
+  mode: Bootstrap["mode"],
+  prefix: "/v1" | "/api/agent/v1",
+) {
   const routes = express.Router();
-  routes.use(jsonRequests);
   routes.use(plannerReads(db));
   routes.get("/describe", (_req, res) =>
     res.json({
       apiVersion: 1,
       product: productName,
       mode,
+      version: packageInfo.version,
       guide: "docs/AGENT_GUIDE.md",
       reads: [
-        "/v1/workspace?scope=active|inbox",
-        "/v1/items/:id",
-        "/v1/search?q=&scope=active|history|trash&offset=0",
-        "/v1/review?days=7|30",
-        "/v1/agent-activity?offset=0",
-      ],
+        "/workspace?scope=active|inbox&limit=50&offset=0",
+        "/items/:id",
+        "/records?scope=active|inbox|trash&q=&item=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=30&offset=0",
+        "/records/:id",
+        "/search?q=&type=item|record|all&scope=active|history|trash&offset=0",
+        "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID",
+        "/context/:id?limit=25&offset=0&depth=4",
+        "/memory.md?days=7|30&item=UUID",
+        "/agent-activity?offset=0",
+      ].map((path) => prefix + path),
       writes: {
-        preview: { path: "/v1/preview", schema: "batch" },
-        apply: { path: "/v1/apply", schema: "batch" },
-        undo: { path: "/v1/undo", schema: "undo" },
+        preview: { path: prefix + "/preview", schema: "batch" },
+        apply: { path: prefix + "/apply", schema: "batch" },
+        undo: { path: prefix + "/undo", schema: "undo" },
       },
       schemas: {
         batch: z.toJSONSchema(agentBatchSchema, { io: "input" }),
@@ -46,37 +60,88 @@ function dispatcher(db: DatabaseSync, mode: Bootstrap["mode"]) {
       },
     }),
   );
+  routes.get("/memory.md", (req, res) => {
+    const itemId = idSchema.optional().safeParse(req.query.item);
+    const days = integer(req.query.days, 7);
+    const limit = integer(req.query.limit, 12);
+    if (!itemId.success || ![7, 30].includes(days) || limit < 1 || limit > 50)
+      reject("BAD_QUERY", "快照范围无效。");
+    res
+      .type("text/markdown")
+      .send(
+        memoryMarkdown(db, packageInfo.version, {
+          itemId: itemId.data,
+          days,
+          limit,
+        }),
+      );
+  });
   routes.get("/workspace", (req, res) => {
     const scope = req.query.scope ?? "active";
-    if (scope === "active") {
+    if (scope !== "active" && scope !== "inbox")
+      reject("BAD_QUERY", "请选择 active 或 inbox。");
+    const where =
+      scope === "active"
+        ? activeSql
+        : activeSql + " AND attention = 'inbox' AND lifecycle = 'open'";
+    const paged =
+      prefix !== "/v1" ||
+      req.query.limit !== undefined ||
+      req.query.offset !== undefined;
+    if (!paged && scope === "active") {
       res.json(bootstrap(db, mode, packageInfo.version));
-    } else if (scope === "inbox") {
+    } else if (!paged) {
       res.json({
         ...head(db),
         mode,
         version: packageInfo.version,
         settings: settings(db),
-        items: items(
-          db,
-          activeSql + " AND attention = 'inbox' AND lifecycle = 'open'",
-        ),
+        items: items(db, where),
+        records: recordPage(db, { scope: "inbox", limit: 50 }),
       });
     } else {
-      reject("BAD_QUERY", "请选择 active 或 inbox。");
+      const limit = integer(req.query.limit, 50);
+      const offset = integer(req.query.offset);
+      if (limit < 1 || limit > 200)
+        reject("BAD_QUERY", "每页事项数量须为 1 至 200。");
+      const rows = items(
+        db,
+        where + " ORDER BY sibling_rank, id LIMIT ? OFFSET ?",
+        limit,
+        offset,
+      );
+      const total = Number(
+        db.prepare("SELECT count(*) AS n FROM items WHERE " + where).get()!.n,
+      );
+      res.json({
+        ...head(db),
+        mode,
+        version: packageInfo.version,
+        settings: settings(db),
+        items: rows,
+        childCounts:
+          scope === "active"
+            ? childCounts(
+                db,
+                rows.map(({ id }) => id),
+              )
+            : {},
+        total,
+        nextOffset: offset + rows.length < total ? offset + rows.length : null,
+        ...(scope === "inbox"
+          ? { records: recordPage(db, { scope: "inbox", offset, limit }) }
+          : {}),
+      });
     }
   });
   for (const action of writes) {
     routes.post("/" + action, (req, res) => {
       const result = runAgentCommand(db, action, req.body);
+      res.locals.command = req.body.payload.kind;
       res.json({ ...result, preview: action === "preview" });
     });
   }
-  const app = express();
-  app.set("env", "production");
-  app.disable("x-powered-by");
-  app.use("/v1", routes);
-  app.use(notFound, formatError);
-  return app;
+  return routes;
 }
 
 // The caller holds the workspace lock. A leftover socket cannot be live.
@@ -118,7 +183,13 @@ export async function startAgent(
     await unlink(path);
   }
 
-  const server = createServer(dispatcher(db, mode));
+  const app = express();
+  app.set("env", "production");
+  app.disable("x-powered-by");
+  app.use(jsonRequests);
+  app.use("/v1", agentRoutes(db, mode, "/v1"));
+  app.use(notFound, formatError);
+  const server = createServer(app);
   server.listen(path);
   await once(server, "listening");
   try {
