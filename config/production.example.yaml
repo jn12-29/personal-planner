@@ -1,0 +1,27 @@
+server:
+  # Replace the null values with the host's Tailscale IP and a dedicated port.
+  bind: null
+  port: null
+  # List each authorized client's Tailscale IP as a quoted string.
+  allowedIps: []
+  # List the exact MagicDNS names you intend to use as browser URLs.
+  hostnames: []
+  # Serve the production workspace on http://127.0.0.1:PORT as well.
+  loopback: false
+  # tls:
+  #   certFile: /absolute/path/to/tailscale.crt
+  #   keyFile: /absolute/path/to/tailscale.key
+
+# Enable for Personal Agents running as the macOS service user.
+agent:
+  enabled: false
+
+storage:
+  # Use separate absolute directories outside the source checkout.
+  dataDir: null
+  backupDir: null
+  # syncDir: /absolute/path/to/completed-snapshot-sync
+  retention:
+    daily: 30
+    weekly: 12
+    monthly: 12

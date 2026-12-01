@@ -1,0 +1,251 @@
+{
+  "version": "1.0.0-rc.1",
+  "date": "2026-12-01",
+  "environment": {
+    "platform": "macOS 26.6.1 arm64",
+    "node": "26.0.0",
+    "nodeMinimumRun": "24.0.0",
+    "playwright": "1.65.1",
+    "browserProjects": {
+      "chromium": "Chromium 159 headless desktop",
+      "webkit-mobile": "WebKit 27.2 headless iPhone 13 emulation"
+    }
+  },
+  "checks": {
+    "typecheck": "passed",
+    "lint": "passed",
+    "cleanInstall": "passed",
+    "isolatedBuild": "passed",
+    "node24ServerTests": "17 passed",
+    "npmAudit": "0 vulnerabilities reported",
+    "plist": "2 templates passed",
+    "certificateScriptSyntax": "passed"
+  },
+  "unitTests": [
+    "AG01–AG04 — local CLI, atomic preview/apply, concurrency and browser undo",
+    "A01 A02 A03 A04 — empty database, Unicode capture, defaults and validation",
+    "A05 A06 A09 A10 A15 — hierarchy, lifecycle, blocking and atomic batch operations",
+    "A07 A08 — independent ordering, cycle rejection and 32 levels",
+    "A11 A12 A13 — workspace date boundaries, recurrence anchors, exhaustion and conditional undo",
+    "A14 A15 A16 — CJK search, literal syntax, trash batches and irreversible removal",
+    "A17 A18 A19 D04 — stale baselines, exact replay, conflict and workspace epoch",
+    "A09 A24 — preflight rolls back until confirmed and review is read-only",
+    "D03 — schema migration is transactional when a DDL statement fails",
+    "A18 — two clients completing the same repeating item create one successor",
+    "A23 — service measurements with 5,000 active, 1,000 history and six populated levels",
+    "D01 D02 D04 R02 — snapshots during WAL writes, failed copy, verified replacement and JSON restore",
+    "S03 S04 S05 — HTTP guards, content type, protected files and port collision",
+    "D03 — startup snapshots a database before a failed migration",
+    "S05 — empty/malformed whitelist and unavailable bind address fail closed",
+    "S01 S03 — loopback shares production data and keeps its own Host and Origin",
+    "HTTPS — direct TLS, validated CA and exact HTTPS Origin"
+  ],
+  "browserStats": {
+    "duration": 51719.288,
+    "expected": 25,
+    "skipped": 1,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "browserTests": [
+    {
+      "name": "A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, redo and history",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 1365
+    },
+    {
+      "name": "A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, redo and history",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 1575
+    },
+    {
+      "name": "A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 3332
+    },
+    {
+      "name": "A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 3949
+    },
+    {
+      "name": "A17 A18 — durable offline outbox, reload, reconnection and conflict resolution",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 981
+    },
+    {
+      "name": "A17 A18 — durable offline outbox, reload, reconnection and conflict resolution",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 1053
+    },
+    {
+      "name": "A21 A22 S04 — responsive rendering, reduced motion, scan and escaped text",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 514
+    },
+    {
+      "name": "A21 A22 S04 — responsive rendering, reduced motion, scan and escaped text",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 814
+    },
+    {
+      "name": "A07 A09 — cross-group drag and explicit selection, ordering and membership",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 487
+    },
+    {
+      "name": "A07 A09 — cross-group drag and explicit selection, ordering and membership",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 820
+    },
+    {
+      "name": "A11 A13 D01 — set recurrence from details, complete, verify successor, back up",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 952
+    },
+    {
+      "name": "A11 A13 D01 — set recurrence from details, complete, verify successor, back up",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 1208
+    },
+    {
+      "name": "visual evidence — isolated workspace rendered in light, dark and details",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 597
+    },
+    {
+      "name": "visual evidence — isolated workspace rendered in light, dark and details",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 805
+    },
+    {
+      "name": "A07 A08 A12 — tree drop and focus, independent membership, merged calendar dates",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 740
+    },
+    {
+      "name": "A07 A08 A12 — tree drop and focus, independent membership, merged calendar dates",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 1329
+    },
+    {
+      "name": "A17 — storage failure preserves the capture text",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 133
+    },
+    {
+      "name": "A17 — storage failure preserves the capture text",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 211
+    },
+    {
+      "name": "D04 — stale browser outbox survives a workspace replacement and asks before replay",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 624
+    },
+    {
+      "name": "D04 — stale browser outbox survives a workspace replacement and asks before replay",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 727
+    },
+    {
+      "name": "AG04 — automatic organization appears in the browser and a person can undo it",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 5909
+    },
+    {
+      "name": "AG04 — automatic organization appears in the browser and a person can undo it",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 6344
+    },
+    {
+      "name": "A23 — browser first content, full input feedback and frame sampling",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 7308
+    },
+    {
+      "name": "A23 — browser first content, full input feedback and frame sampling",
+      "project": "webkit-mobile",
+      "status": "expected",
+      "durationMs": 8273
+    },
+    {
+      "name": "A17 — HTTPS shell cold offline, capture, reconnect and no API cache",
+      "project": "chromium",
+      "status": "expected",
+      "durationMs": 414
+    },
+    {
+      "name": "A17 — HTTPS shell cold offline, capture, reconnect and no API cache",
+      "project": "webkit-mobile",
+      "status": "skipped",
+      "durationMs": 0
+    }
+  ],
+  "performance": {
+    "fixture": {
+      "active": 5000,
+      "history": 1000,
+      "levels": 6,
+      "current": 100
+    },
+    "service": {
+      "commandP95Ms": 7.393332999999984,
+      "searchP95Ms": 16.40016700000001,
+      "bootstrapSerializeP95Ms": 13.249916999999982
+    },
+    "browser": {
+      "chromium": {
+        "project": "chromium",
+        "firstContentP95Ms": 255.41541599999982,
+        "inputFeedbackP95Ms": 19.700000047683716,
+        "frameP95Ms": 16.700000000000045,
+        "idleFrameP95Ms": 16.700000000000045,
+        "longTaskCount": 0,
+        "samples": 16
+      },
+      "webkit-mobile": {
+        "project": "webkit-mobile",
+        "firstContentP95Ms": 234.78391699999702,
+        "inputFeedbackP95Ms": 32,
+        "frameP95Ms": 24,
+        "idleFrameP95Ms": 23,
+        "longTaskCount": null,
+        "samples": 16
+      }
+    }
+  },
+  "manualTrial": {
+    "browser": "native Edge on the development Mac",
+    "scope": "loopback and disposable data",
+    "observations": [
+      "Capture kept input focus and increased inbox count",
+      "Attention change removed the item from the inbox",
+      "Completion exited the attention group; Cmd+Z restored it",
+      "Manual backup showed a successful snapshot time"
+    ]
+  }
+}

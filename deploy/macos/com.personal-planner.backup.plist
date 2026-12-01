@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.personal-planner.backup</string>
+  <key>UserName</key>
+  <string>REPLACE_WITH_MACOS_USER</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/absolute/path/to/node</string>
+    <string>/absolute/path/to/personal-planner/server/cli.js</string>
+    <string>backup</string>
+    <string>/absolute/path/to/production.yaml</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/absolute/path/to/logs/backup.log</string>
+  <key>StandardErrorPath</key>
+  <string>/absolute/path/to/logs/backup-error.log</string>
+</dict>
+</plist>

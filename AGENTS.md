@@ -1,0 +1,16 @@
+# Personal Planner
+
+- 保持单用户、自托管。生产服务由同一个 Express 进程和端口提供 React 构建产物及 API，业务数据使用单个本地 SQLite 数据库。
+- 以 [产品规格](design/PRODUCT_SPEC.md) 为业务语义和验收依据。原型与截图提供视觉和交互参考。
+- 操作用户规划数据的 Personal Agent 先读 [接入指南](docs/AGENT_GUIDE.md)，通过宿主机 CLI 或 Unix socket 查询和提交命令。
+- 访问控制置于所有页面、API 和静态资源之前。用 TCP 对端 IP 精确匹配白名单，校验 HTTP Host，要求写请求携带与目标一致的 Origin。GET 和 HEAD 保持只读。
+- 开发和生产使用独立数据目录。生产配置、实时数据库与历史快照保存在仓库外，部署地址、路径和 tailnet 权限由用户确认。网盘同步仅使用完成的快照。
+- 用户通过既有 Tailscale 地址和端口试用当前发布。交付试用时先创建生产快照，再更新原服务。自动化测试使用隔离数据。
+- 保持 `web/`、`server/`、`config/` 和 `deploy/macos/` 的职责清晰。代码、注释和标识符使用英文。运行方式或配置键变更时同步更新 README。
+- 用 `npm ci` 安装依赖，`npm test` 跑数据库与 API 测试，`npm run test:e2e` 在隔离目录构建并验收浏览器工作流。上线前按规格矩阵核对证据，使用临时数据库和测试数据验证恢复。
+
+## 用 Computer Use 验证页面
+
+- 启动开发服务后，用 `mcp__cua_repl` 在浏览器中打开 `http://127.0.0.1:5174/`。打开「我的规划」，用开发或测试数据验证操作与渲染。
+- 如果专用浏览器连接报 `The browser access host is unavailable`，用 `let app = await cua.getApp('com.microsoft.edgemac')` 连接 Edge 的原生窗口。使用已打开的项目标签页，或在新标签页访问上述地址。若弹出 macOS 或 Codex 授权提示，由用户确认。
+- 用 `await app.getAXState()` 检查页面文字与控件，用 `await app.getScreenshot()` 查看实际渲染并检查布局、间距和裁切。

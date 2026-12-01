@@ -1,0 +1,909 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test as base, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { serve } from "../server/http.js";
+import { openDatabase } from "../server/db.ts";
+import { agentRequest, freePort, temporary } from "./helpers.ts";
+import { seed } from "./fixture.ts";
+
+const test = base.extend<{
+  host: { origin: string; dataDir: string };
+  large: boolean;
+  agentEnabled: boolean;
+}>({
+  large: [false, { option: true }],
+  agentEnabled: [false, { option: true }],
+  host: async ({ large, agentEnabled }, use) => {
+    const storage = await temporary();
+    const port = await freePort();
+    if (large) {
+      await mkdir(storage.dataDir);
+      const db = openDatabase(join(storage.dataDir, "planner.sqlite"));
+      seed(db);
+      db.close();
+    }
+    const server = await serve(
+      {
+        ...storage,
+        bind: "127.0.0.1",
+        port,
+        allowedIps: ["127.0.0.1"],
+        hostnames: [],
+        agentEnabled,
+      },
+      {
+        autoBackup: false,
+        signals: false,
+        assetDir: process.env.PLANNER_TEST_ASSETS,
+      },
+    );
+    try {
+      await use({ origin: server.origin, dataDir: storage.dataDir });
+    } finally {
+      await server.stop();
+      await storage.dispose();
+    }
+  },
+});
+
+async function ready(page: Page, origin: string) {
+  await page.goto(origin);
+  await expect(page.getByRole("heading", { name: "我的规划" })).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await page.request.get(origin + "/api/bootstrap"))
+        .json()
+        .then((value) => value.settings.timezone),
+    )
+    .toBeTruthy();
+}
+
+const row = (page: Page, title: string) =>
+  page
+    .locator("[data-row]")
+    .filter({ has: page.getByRole("button", { name: title, exact: true }) });
+const nav = (page: Page, name: string) =>
+  page
+    .getByRole("navigation")
+    .getByRole("button", { name, exact: true })
+    .filter({ visible: true });
+async function capture(page: Page, title: string, name = "快速记录事项") {
+  const input = page.getByRole("textbox", { name, exact: true });
+  await input.fill(title);
+  await input.press("Enter");
+}
+async function detail(page: Page, title: string) {
+  const direct = row(page, title).getByRole("button", {
+    name: "查看 " + title + " 详情",
+  });
+  if (await direct.isVisible()) await direct.click();
+  else {
+    await row(page, title).locator("summary").first().click();
+    await row(page, title)
+      .getByRole("button", { name: "查看详情", exact: true })
+      .click();
+  }
+  await expect(
+    page.getByRole("complementary", { name: "事项详情" }),
+  ).toBeVisible();
+}
+
+test.describe("Personal Agent", () => {
+  test.use({ agentEnabled: true });
+
+  test("AG04 — automatic organization appears in the browser and a person can undo it", async ({
+    page,
+    host,
+  }, testInfo) => {
+    await ready(page, host.origin);
+    await capture(page, "想想周末安排");
+    await nav(page, "随想记").click();
+    await expect(row(page, "想想周末安排")).toBeVisible();
+    const snapshot = async () =>
+      (await page.request.get(host.origin + "/api/bootstrap")).json();
+    await expect.poll(async () => (await snapshot()).items.length).toBe(1);
+    const before = await snapshot();
+    const item = before.items[0];
+    const batch = {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: before.epoch,
+      baseRevision: before.revision,
+      payload: {
+        kind: "agentBatch",
+        summary: "整理周末安排",
+        actions: [
+          { kind: "move", id: item.id, attention: "next" },
+          {
+            kind: "update",
+            id: item.id,
+            fields: { title: "列出周末计划" },
+            base: { title: item.title },
+          },
+        ],
+      },
+    };
+    expect(await agentRequest(host.dataDir, "/preview", batch)).toMatchObject({
+      status: 200,
+      data: { preview: true, undoId: null },
+    });
+    await expect(row(page, "想想周末安排")).toBeVisible();
+    expect(await agentRequest(host.dataDir, "/apply", batch)).toMatchObject({
+      status: 200,
+      data: { preview: false, undoId: batch.commandId },
+    });
+    await expect(row(page, "想想周末安排")).toHaveCount(0);
+    await nav(page, "规划").click();
+    await expect(row(page, "列出周末计划")).toBeVisible();
+    await nav(page, "历史").click();
+    await page.getByRole("button", { name: "Agent 活动" }).click();
+    await expect(
+      page.getByRole("heading", { name: "整理周末安排" }),
+    ).toBeVisible();
+    await page.getByText("涉及 1 项", { exact: true }).click();
+    await expect(page.getByText("列出周末计划", { exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("agent-activity.png") });
+    await page.getByRole("button", { name: "撤销这批修改" }).click();
+    await expect(
+      page.locator(".agent-activity").getByText("已撤销", { exact: true }),
+    ).toBeVisible();
+    await nav(page, "随想记").click();
+    await expect(row(page, "想想周末安排")).toBeVisible();
+    await page.reload();
+    await expect(row(page, "想想周末安排")).toBeVisible();
+  });
+});
+
+test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, redo and history", async ({
+  page,
+  host,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await ready(page, host.origin);
+  await expect(page.locator("[data-row]")).toHaveCount(0);
+  const input = page.getByRole("textbox", { name: "快速记录事项" });
+  await input.fill("中文 IME");
+  await input.dispatchEvent("keydown", {
+    key: "Enter",
+    code: "Enter",
+    isComposing: true,
+  });
+  await expect(input).toHaveValue("中文 IME");
+  await input.press("Shift+Enter");
+  await input.type("note across lines");
+  await input.press("Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await capture(page, "English item");
+  await expect(
+    page.getByRole("button", { name: /2 项.*待整理/ }),
+  ).toBeVisible();
+  await nav(page, "随想记").click();
+  await expect(row(page, "中文 IME")).toBeVisible();
+  await detail(page, "中文 IME");
+  await expect(
+    page.getByRole("textbox", { name: "备注", exact: true }),
+  ).toHaveValue("note across lines");
+  await page.getByRole("button", { name: "关闭详情" }).click();
+  await row(page, "中文 IME")
+    .getByRole("button", { name: "中文 IME", exact: true })
+    .click();
+  const editor = page.getByRole("textbox", { name: "编辑事项标题" });
+  await editor.fill("草稿");
+  await editor.press("Escape");
+  await expect(row(page, "中文 IME")).toBeVisible();
+  await row(page, "中文 IME")
+    .getByRole("button", { name: "中文 IME", exact: true })
+    .click();
+  await editor.fill("保留的中文标题");
+  await editor.press("Enter");
+  await expect(row(page, "保留的中文标题")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (
+        await page.request.get(
+          host.origin + "/api/search?q=" + encodeURIComponent("保留的中文标题"),
+        )
+      )
+        .json()
+        .then((v) => v.total),
+    )
+    .toBe(1);
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "搜索", exact: true })
+    .fill("note across");
+  await expect(
+    page.getByRole("dialog", { name: "搜索事项" }).getByText("保留的中文标题"),
+  ).toBeVisible();
+  await page.getByRole("textbox", { name: "搜索", exact: true }).press("Enter");
+  await expect(page.getByRole("textbox", { name: "事项标题" })).toHaveValue(
+    "保留的中文标题",
+  );
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "随想记" })).toBeVisible();
+  await row(page, "保留的中文标题")
+    .getByRole("button", { name: "完成 保留的中文标题" })
+    .click();
+  await expect(row(page, "保留的中文标题")).toHaveCount(0);
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(row(page, "保留的中文标题")).toBeVisible();
+  await page.locator("h1").focus();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(row(page, "保留的中文标题")).toHaveCount(0);
+  await nav(page, "历史").click();
+  await row(page, "保留的中文标题")
+    .getByRole("button", { name: "恢复 保留的中文标题" })
+    .click();
+  await expect(row(page, "保留的中文标题")).toHaveCount(0);
+  await page.reload();
+  await nav(page, "随想记").click();
+  await expect(row(page, "保留的中文标题")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  await page.getByRole("button", { name: "添加到当前" }).click();
+  await capture(page, "Project Parent", "添加到当前");
+  await detail(page, "Project Parent");
+  await page.getByRole("button", { name: "添加子事项", exact: true }).click();
+  await capture(page, "分解工作", "添加子事项");
+  await expect(
+    page.getByRole("button", { name: "分解工作", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("complementary", { name: "事项详情" })
+    .getByRole("button", { name: "完成", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "还有 1 个未完成事项" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "查看子事项", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Project Parent" }),
+  ).toBeVisible();
+  await detail(page, "分解工作");
+  await page.getByRole("button", { name: "设为等待", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "解除等待", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("添加日期").selectOption("followupDate");
+  await page
+    .getByRole("complementary", { name: "事项详情" })
+    .getByRole("button", { name: "今天", exact: true })
+    .click();
+  await expect
+    .poll(async () =>
+      (
+        await page.request.get(
+          host.origin + "/api/search?q=" + encodeURIComponent("分解工作"),
+        )
+      )
+        .json()
+        .then((v) => v.rows[0].item.followupDate),
+    )
+    .toBeTruthy();
+  await page.getByRole("button", { name: "关闭详情" }).click();
+  await nav(page, "日程").click();
+  await expect(page.getByRole("heading", { name: /待跟进/ })).toBeVisible();
+  await page.getByRole("button", { name: "月览", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "月览", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await detail(page, "分解工作");
+  await page.getByRole("button", { name: "解除等待", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "设为等待", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "关闭详情" }).click();
+  await nav(page, "全部事项").click();
+  await detail(page, "Project Parent");
+  await page.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await expect(page.getByText("将 2 项移入回收站，可恢复。")).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "移入回收站", exact: true })
+    .click();
+  await nav(page, "历史").click();
+  await page.getByRole("button", { name: "回收站", exact: true }).click();
+  await expect(row(page, "Project Parent")).toBeVisible();
+  await page.getByRole("button", { name: "清空回收站" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "永久删除 2 项？" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("dialog").getByRole("button", { name: "取消" }),
+  ).toBeFocused();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "取消", exact: true })
+    .click();
+  await expect(row(page, "Project Parent")).toBeVisible();
+  await row(page, "Project Parent")
+    .getByRole("button", { name: "恢复 Project Parent" })
+    .click();
+  await expect(row(page, "Project Parent")).toHaveCount(0);
+  await page.getByRole("button", { name: "回顾最近 7 天" }).click();
+  await expect(page.getByText("这段时间没有已结束事项。")).toBeVisible();
+  await page.getByRole("button", { name: "最近 30 日" }).click();
+  await expect(page.getByText("这段时间没有已结束事项。")).toBeVisible();
+});
+
+test("A17 A18 — durable offline outbox, reload, reconnection and conflict resolution", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  await capture(page, "Existing");
+  await expect(
+    page.getByRole("button", { name: /1 项.*待整理/ }),
+  ).toBeVisible();
+  await nav(page, "随想记").click();
+  await expect(row(page, "Existing")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/search?q=Existing"))
+        .json()
+        .then((v) => v.total),
+    )
+    .toBe(1);
+
+  const api = "**/api/**";
+  await page.route(api, (route) => route.abort("internetdisconnected"));
+  await capture(page, "Away");
+  await expect(
+    page.getByText("暂时无法连接。未同步的修改已保存在此设备。"),
+  ).toBeVisible();
+  await row(page, "Existing")
+    .getByRole("button", { name: "Existing", exact: true })
+    .click();
+  const edit = page.getByRole("textbox", { name: "编辑事项标题" });
+  await edit.fill("本机改动");
+  await edit.press("Enter");
+  await expect(row(page, "本机改动")).toBeVisible();
+  await page.reload();
+  await expect(row(page, "Away")).toBeVisible();
+
+  const boot = await (
+    await page.request.get(host.origin + "/api/bootstrap")
+  ).json();
+  const id = boot.items.find(
+    (item: { title: string }) => item.title === "Existing",
+  ).id;
+  const incoming = await page.request.post(host.origin + "/api/commands", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: boot.epoch,
+      baseRevision: boot.revision,
+      payload: {
+        kind: "update",
+        id,
+        fields: { title: "远端改动" },
+        base: { title: "Existing" },
+      },
+    },
+  });
+  expect(incoming.ok()).toBeTruthy();
+  await page.unroute(api);
+  await page.getByRole("button", { name: "重试连接" }).click();
+  await expect(page.getByText("有修改需要处理。")).toBeVisible();
+  await page.getByRole("button", { name: "查看待同步" }).click();
+  await expect(
+    page
+      .getByRole("dialog", { name: "本机待同步" })
+      .getByText("远端改动", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "保留本机内容" }).click();
+  await page
+    .getByRole("dialog", { name: "本机待同步" })
+    .getByRole("button", { name: "关闭", exact: true })
+    .click();
+  await expect(row(page, "本机改动")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/search?q=Away"))
+        .json()
+        .then((v) => v.total),
+    )
+    .toBe(1);
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/items/" + id))
+        .json()
+        .then((v) => v.item.title),
+    )
+    .toBe("本机改动");
+});
+
+test("A21 A22 S04 — responsive rendering, reduced motion, scan and escaped text", async ({
+  page,
+  host,
+}, testInfo) => {
+  await ready(page, host.origin);
+  await page.getByRole("button", { name: "添加到当前" }).click();
+  await capture(
+    page,
+    "很长的中英文标题 " + "wideword".repeat(25) + " <b>literal</b>",
+    "添加到当前",
+  );
+  await expect(page.locator("[data-row]")).toHaveCount(1);
+  expect(await page.locator("[data-row] b").count()).toBe(0);
+  for (const width of [320, 390, 768, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 840 });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+        ),
+      )
+      .toBeTruthy();
+  }
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  expect(
+    await page
+      .locator("html")
+      .evaluate((element) => getComputedStyle(element).colorScheme),
+  ).toBe("dark");
+  const findings = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(
+    findings.violations.map((violation) => [
+      violation.id,
+      violation.nodes.map((node) => [node.target, node.failureSummary]),
+    ]),
+  ).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath("tested-plan.png") });
+});
+
+async function initializeItems(
+  page: Page,
+  origin: string,
+  titles: [string, string][],
+) {
+  const bootstrap = await (
+    await page.request.get(origin + "/api/bootstrap")
+  ).json();
+  let revision: number = bootstrap.revision;
+  const clientId = randomUUID();
+  const ids: string[] = [];
+  for (const [title, attention] of titles) {
+    const id = randomUUID();
+    const response = await page.request.post(origin + "/api/commands", {
+      headers: { Origin: origin },
+      data: {
+        clientId,
+        commandId: randomUUID(),
+        epoch: bootstrap.epoch,
+        baseRevision: revision,
+        payload: { kind: "create", id, title, attention },
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    revision = (await response.json()).revision;
+    ids.push(id);
+  }
+  return ids;
+}
+
+test("A07 A09 — cross-group drag and explicit selection, ordering and membership", async ({
+  page,
+  host,
+}, testInfo) => {
+  const [first] = await initializeItems(page, host.origin, [
+    ["Review proposal", "now"],
+    ["Call the repair shop", "next"],
+    ["First capture", "inbox"],
+    ["Second capture", "inbox"],
+  ]);
+  await ready(page, host.origin);
+  await expect(row(page, "Review proposal")).toBeVisible();
+  if (testInfo.project.name === "chromium") {
+    await row(page, "Review proposal")
+      .locator(".drag-handle")
+      .dragTo(row(page, "Call the repair shop"), {
+        targetPosition: { x: 24, y: 8 },
+      });
+    await expect
+      .poll(async () =>
+        (await page.request.get(host.origin + "/api/items/" + first))
+          .json()
+          .then((v) => v.item.attention),
+      )
+      .toBe("next");
+  } else {
+    await row(page, "Review proposal").locator("summary").first().click();
+    await row(page, "Review proposal")
+      .getByText("安排到", { exact: true })
+      .click();
+    await row(page, "Review proposal")
+      .getByRole("button", { name: "接下来", exact: true })
+      .click();
+    await expect
+      .poll(async () =>
+        (await page.request.get(host.origin + "/api/items/" + first))
+          .json()
+          .then((v) => v.item.attention),
+      )
+      .toBe("next");
+  }
+  await nav(page, "随想记").click();
+  await row(page, "First capture").locator("summary").first().click();
+  await row(page, "First capture")
+    .getByRole("button", { name: "选择", exact: true })
+    .click();
+  await row(page, "Second capture")
+    .getByRole("button", { name: "选择 Second capture", exact: true })
+    .click();
+  await expect(page.getByText("已选 2 项", { exact: true })).toBeVisible();
+  await page.getByLabel("批量安排").selectOption("later");
+  await expect(page.getByText("暂无待整理事项。新想法随时记。")).toBeVisible();
+  const later = await (
+    await page.request.get(host.origin + "/api/bootstrap")
+  ).json();
+  expect(
+    later.items.filter(
+      (item: { attention: string }) => item.attention === "later",
+    ),
+  ).toHaveLength(2);
+  expect(
+    later.items.every((item: { parentId: string | null }) => !item.parentId),
+  ).toBeTruthy();
+});
+
+test("A11 A13 D01 — set recurrence from details, complete, verify successor, back up", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  await capture(page, "Weekly check");
+  await nav(page, "随想记").click();
+  await detail(page, "Weekly check");
+  const panel = page.getByRole("complementary", { name: "事项详情" });
+  await panel.getByLabel("添加日期").selectOption("plannedDate");
+  await panel.getByRole("button", { name: "今天", exact: true }).click();
+  await panel.locator("summary").filter({ hasText: "重复" }).click();
+  await panel.getByRole("button", { name: "设置重复", exact: true }).click();
+  await expect(
+    panel.getByRole("button", { name: "停止重复", exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(page.getByText(/已完成；下次/)).toBeVisible();
+  let boot = await (
+    await page.request.get(host.origin + "/api/bootstrap")
+  ).json();
+  expect(boot.items).toHaveLength(1);
+  expect(boot.items[0]).toMatchObject({
+    title: "Weekly check",
+    attention: "none",
+    recurrence: { period: "week" },
+  });
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(row(page, "Weekly check")).toBeVisible();
+  boot = await (await page.request.get(host.origin + "/api/bootstrap")).json();
+  expect(boot.items[0].attention).toBe("inbox");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "立即备份", exact: true }).click();
+  await expect(page.getByText(/最近一次备份：/)).toBeVisible();
+  expect(
+    (await (await page.request.get(host.origin + "/api/backup")).json())
+      .lastSuccess,
+  ).toBeTruthy();
+});
+
+test("visual evidence — isolated workspace rendered in light, dark and details", async ({
+  page,
+  host,
+}, testInfo) => {
+  await initializeItems(page, host.origin, [
+    ["校对发布清单", "now"],
+    ["给新书整理阅读顺序", "now"],
+    ["准备本周分享材料", "next"],
+    ["记录工作区布置想法", "inbox"],
+    ["为植物添置支架", "later"],
+  ]);
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await ready(page, host.origin);
+  await expect(page).toHaveTitle("Personal Planner");
+  const brand = page.locator(".brand");
+  if (await brand.isVisible())
+    await expect(brand).toHaveAccessibleName("Personal Planner");
+  expect(
+    await (
+      await page.request.get(host.origin + "/manifest.webmanifest")
+    ).json(),
+  ).toMatchObject({ name: "Personal Planner", short_name: "Personal Planner" });
+  await expect(row(page, "校对发布清单")).toBeVisible();
+  const screenshot = async (name: string) => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+    await page.screenshot({
+      path: testInfo.outputPath(name),
+      animations: "disabled",
+      caret: "hide",
+    });
+  };
+  await screenshot("plan-light.png");
+  await detail(page, "校对发布清单");
+  const inspector = page.getByRole("complementary", { name: "事项详情" });
+  await expect(
+    inspector.getByRole("textbox", { name: "事项标题" }),
+  ).toHaveValue("校对发布清单");
+  await screenshot("detail.png");
+  await page.getByRole("button", { name: "关闭详情" }).click();
+  await expect(inspector).toHaveCount(0);
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expect
+    .poll(() =>
+      page
+        .locator("html")
+        .evaluate((element) =>
+          getComputedStyle(element).getPropertyValue("--background").trim(),
+        ),
+    )
+    .toBe("#161917");
+  await screenshot("plan-dark.png");
+  await nav(page, "全部事项").click();
+  await expect(page.getByRole("heading", { name: "全部事项" })).toBeVisible();
+  await screenshot("tree.png");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(
+    page.locator(".settings").getByText(/Personal Planner/),
+  ).toBeVisible();
+});
+
+test.describe("large fixture", () => {
+  test.use({ large: true });
+  test("A23 — browser first content, full input feedback and frame sampling", async ({
+    browser,
+    page,
+    host,
+  }, testInfo) => {
+    test.setTimeout(80_000);
+    const first: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      const context = await browser.newContext({
+        timezoneId: "Asia/Shanghai",
+        viewport: testInfo.project.use.viewport,
+        isMobile: testInfo.project.name === "webkit-mobile",
+        hasTouch: testInfo.project.name === "webkit-mobile",
+      });
+      try {
+        const sample = await context.newPage();
+        const start = performance.now();
+        await sample.goto(host.origin, { waitUntil: "domcontentloaded" });
+        await expect(
+          sample.locator(".section").first().locator("[data-row]").first(),
+        ).toBeVisible();
+        first.push(performance.now() - start);
+      } finally {
+        await context.close();
+      }
+    }
+    await ready(page, host.origin);
+    const local = await page.evaluate(async () => {
+      const feedback: number[] = [];
+      const frames: number[] = [];
+      const idle: number[] = [];
+      let previous = 0;
+      let clock = 0;
+      const control =
+        document.querySelector<HTMLButtonElement>(".section-toggle")!;
+      const longTasks: number[] = [];
+      const observer = PerformanceObserver.supportedEntryTypes.includes(
+        "longtask",
+      )
+        ? new PerformanceObserver((entries) =>
+            longTasks.push(
+              ...entries.getEntries().map((entry) => entry.duration),
+            ),
+          )
+        : null;
+      observer?.observe({ type: "longtask" });
+      for (let frame = 0; frame <= 30; frame++) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame((at) => {
+            if (frame) idle.push(at - previous);
+            previous = at;
+            resolve();
+          }),
+        );
+      }
+      previous = 0;
+      while (frames.length < 48) {
+        const start = performance.now();
+        if (clock % 3 === 0) control.click();
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame((at) => {
+            if (previous) frames.push(at - previous);
+            if (clock % 3 === 0) feedback.push(performance.now() - start);
+            previous = at;
+            resolve();
+          }),
+        );
+        clock++;
+      }
+      observer?.disconnect();
+      return {
+        feedback,
+        frames,
+        idle,
+        longTasks,
+        longTasksSupported: !!observer,
+      };
+    });
+    const percentile = (values: number[]) =>
+      values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
+    const result = {
+      project: testInfo.project.name,
+      firstContentP95Ms: percentile(first),
+      inputFeedbackP95Ms: percentile(local.feedback),
+      frameP95Ms: percentile(local.frames),
+      idleFrameP95Ms: percentile(local.idle),
+      longTaskCount: local.longTasksSupported ? local.longTasks.length : null,
+      samples: first.length,
+    };
+    console.log("PERFORMANCE_BROWSER", JSON.stringify(result));
+    await testInfo.attach("performance", {
+      body: JSON.stringify(result, null, 2),
+      contentType: "application/json",
+    });
+    expect(result.firstContentP95Ms).toBeLessThanOrEqual(1500);
+    expect(result.inputFeedbackP95Ms).toBeLessThanOrEqual(100);
+  });
+});
+
+test("A07 A08 A12 — tree drop and focus, independent membership, merged calendar dates", async ({
+  page,
+  host,
+}, testInfo) => {
+  const [parent, child] = await initializeItems(page, host.origin, [
+    ["Project A", "none"],
+    ["Calendar task", "now"],
+  ]);
+  await ready(page, host.origin);
+  await nav(page, "全部事项").click();
+  await expect(row(page, "Project A")).toBeVisible();
+  if (testInfo.project.name === "chromium") {
+    await row(page, "Calendar task")
+      .locator(".drag-handle")
+      .dragTo(row(page, "Project A"), { targetPosition: { x: 60, y: 24 } });
+  } else {
+    await row(page, "Calendar task").locator("summary").first().click();
+    await row(page, "Calendar task")
+      .getByRole("button", { name: "移动到…", exact: true })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Project A", exact: true })
+      .click();
+  }
+  const boot = () =>
+    page.request
+      .get(host.origin + "/api/bootstrap")
+      .then((response) => response.json());
+  const load = () =>
+    page.request
+      .get(host.origin + "/api/items/" + child)
+      .then((response) => response.json());
+  await expect.poll(async () => (await load()).item.parentId).toBe(parent);
+  expect((await load()).item.attention).toBe("now");
+  await row(page, "Project A")
+    .getByRole("button", { name: /查看子事项/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Project A", exact: true }),
+  ).toBeVisible();
+  await expect(row(page, "Calendar task")).toBeVisible();
+
+  const snapshot = await boot();
+  const today = await page.evaluate(() =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date()),
+  );
+  const updated = await page.request.post(host.origin + "/api/commands", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: snapshot.epoch,
+      baseRevision: snapshot.revision,
+      payload: {
+        kind: "update",
+        id: child,
+        fields: { plannedDate: today, dueDate: today },
+        base: { plannedDate: null, dueDate: null },
+      },
+    },
+  });
+  expect(updated.ok()).toBeTruthy();
+  // Switching focus causes the normal visibility-triggered change poll.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await nav(page, "日程").click();
+  await expect(row(page, "Calendar task")).toHaveCount(1);
+  await expect(
+    row(page, "Calendar task").getByRole("button", { name: "今天计划" }),
+  ).toBeVisible();
+  await expect(
+    row(page, "Calendar task").getByRole("button", { name: "今天截止" }),
+  ).toBeVisible();
+  await row(page, "Calendar task")
+    .getByRole("button", { name: "今天计划" })
+    .click();
+  await page.getByRole("dialog").getByRole("button", { name: "清除" }).click();
+  await expect.poll(async () => (await load()).item.plannedDate).toBeNull();
+  expect((await load()).item.dueDate).toBe(today);
+});
+
+test("A17 — storage failure preserves the capture text", async ({
+  page,
+  host,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "indexedDB", { value: undefined });
+  });
+  await page.goto(host.origin);
+  await expect(
+    page.getByText("无法在此设备保存修改。请保留当前页面并重试。").first(),
+  ).toBeVisible();
+  await capture(page, "不能丢失的草稿");
+  await expect(page.getByRole("textbox", { name: "快速记录事项" })).toHaveValue(
+    "不能丢失的草稿",
+  );
+  expect(
+    (await (await page.request.get(host.origin + "/api/bootstrap")).json())
+      .items,
+  ).toHaveLength(0);
+});
+
+test("D04 — stale browser outbox survives a workspace replacement and asks before replay", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  const block = "**/api/**";
+  await page.route(block, (route) => route.abort("internetdisconnected"));
+  await capture(page, "保留的离线草稿");
+  await expect(page.getByRole("textbox", { name: "快速记录事项" })).toHaveValue(
+    "",
+  );
+  await expect(page.getByRole("button", { name: "重试连接" })).toBeVisible();
+  const db = openDatabase(join(host.dataDir, "planner.sqlite"));
+  db.prepare("UPDATE meta SET epoch = ? WHERE id = 1").run(randomUUID());
+  db.close();
+  await page.unroute(block);
+  await page.getByRole("button", { name: "重试连接" }).click();
+  await expect(page.getByText("有修改需要处理。")).toBeVisible();
+  expect(
+    (await (await page.request.get(host.origin + "/api/bootstrap")).json())
+      .items,
+  ).toHaveLength(0);
+  await page.getByRole("button", { name: "查看待同步" }).click();
+  const queue = page.getByRole("dialog", { name: "本机待同步" });
+  await expect(queue.getByText("保留的离线草稿")).toBeVisible();
+  await queue.getByRole("button", { name: "确认重试" }).click();
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/bootstrap"))
+        .json()
+        .then((data) => data.items.length),
+    )
+    .toBe(1);
+});

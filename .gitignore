@@ -1,0 +1,39 @@
+# Build output, dependencies, and browser test output
+node_modules/
+dist/
+test-results/
+playwright-report/
+.DS_Store
+
+# Local deployment settings and credentials
+.env
+.env.*
+.npmrc
+/config/*
+!/config/production.example.yaml
+production.yaml
+production.yml
+*.crt
+*.cer
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Runtime databases, exports, snapshots, and logs
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+/[Dd]ata/
+[Bb]ackups/
+[Ll]ogs/
+*.log
+backup-status.json
+access-*.jsonl
+personal-planner.json
+personal-planner.md
+
+/PersonalPlanner-Design-v1.zip
