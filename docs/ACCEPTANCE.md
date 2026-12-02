@@ -11,6 +11,7 @@ npm ci
 npm run typecheck
 npm run lint
 npm test
+npx playwright install chromium webkit
 npm run test:e2e
 ```
 
@@ -18,6 +19,7 @@ npm run test:e2e
 | --- | --- |
 | 随想提醒、排序拖拽和日程 | A03、A05、A07、A08、A12 覆盖首页提醒、排序撤销、树和分组拖拽、拖动改期、月览换月及提示倒计时。 |
 | Agent 接入与变更审阅 | AG01–AG04、T07–T09、T12、T22–T26 覆盖独立 CLI 安装、短 JSON 送审及幂等重试、跨客户端审阅、应用和撤销。 |
+| 组合变更 | `tests/change-intents.test.ts` 覆盖组依赖、连续修改、人工编辑中间步骤、稳定 key 和 40 组共 200 个含日期的创建动作。 |
 | 时间线和异常网络 | T19、T20 及 `one apply click` 用例覆盖时间线范围切换、手动改期、0/300/900 ms 模拟延迟、连接中断和提交响应丢失。 |
 | 性能 | A23、T17 使用 5,000 活跃事项、1,000 历史和 10,000 记录。日志中的 `PERFORMANCE_SERVICE` 与 `PERFORMANCE_BROWSER` 输出测量结果。 |
 | 数据与访问控制 | D01–D04、S01–S05 覆盖快照恢复、数据库迁移、TCP 白名单、Host、Origin、TLS 和敏感路径。 |
