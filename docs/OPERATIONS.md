@@ -115,7 +115,7 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 - 浏览器无法连接时，先在宿主机打开回环入口并检查 `launchctl print` 与服务日志。远程地址还需检查 Tailscale 连接和客户端源 IP。
 - 运行 `node -v` 确认版本为 24 或更高。若 `planner` 不在 PATH，用 `npm prefix -g` 确认全局安装位置并打开包含全局命令目录的 shell。
-- `planner doctor` 显示地址、CLI 和服务版本、API 版本及连接状态。私有 Release 下载需要相应的 GitHub 仓库权限。已下载的包可用 `npm install -g ./planner-cli.tgz` 安装。重装保留地址和 clientId。
+- `planner doctor` 显示地址、CLI 和服务版本、API 版本及连接状态。也可从 Release 下载并校验 `planner-cli.tgz`，再用 `npm install -g ./planner-cli.tgz` 安装。
 
 ## GitHub Release
 
@@ -130,4 +130,4 @@ npm install -g --prefix /absolute/path/to/empty-prefix ./release/planner-cli.tgz
 
 发布说明包含 commit、最低 Node 版本、API 兼容、安装方法和回滚版本。得到发布授权后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
 
-有权限的用户可从私有 Releases 页面下载，或在登录 `gh` 后执行 `gh release download TAG --repo jn12-29/personal-planner --pattern planner-cli.tgz`，其中 `TAG` 为已发布的版本。公开版直接安装地址在匿名验证通过后添加到 README。 [GitHub Release 文档](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+正式版发布后，在无登录凭据的环境验证 README 的安装命令。每个已发布的预发行版使用该版附件链接，路径为 `releases/download/TAG/planner-cli.tgz`，其中 `TAG` 是发行页面显示的 tag。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)

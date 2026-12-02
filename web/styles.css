@@ -1945,6 +1945,12 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.change-timeline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .change-timeline .timeline {
   margin-top: 10px;
 }

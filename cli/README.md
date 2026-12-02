@@ -1,9 +1,14 @@
 # Personal Planner CLI
 
-Install the GitHub Release attachment with Node.js 24 or later.
+Install or upgrade with Node.js 24 or later.
 
 ```sh
-npm install -g ./planner-cli.tgz
+npm install -g https://github.com/jn12-29/personal-planner/releases/latest/download/planner-cli.tgz
+```
+
+On the first connection, set the address of your workspace.
+
+```sh
 planner --version
 planner config set server http://127.0.0.1:5173
 planner doctor
@@ -12,8 +17,8 @@ planner memory
 ```
 
 Use the address you can open in your browser. From another device, use the
-workspace's approved private network address. Reinstalling the package
-preserves the saved address and client ID.
+workspace's approved private network address. Reinstalling preserves the saved
+address and client ID. For a prerelease, use the download URL for its specific tag.
 
 Use `planner changes --help` to generate, load, preview and review an external
 change file. Use `planner describe --json` for the running server's schemas.

@@ -8,7 +8,7 @@ Personal Planner is a self-hosted, single-user workspace for tasks, notes and sc
 
 ## 在 Mac 上开始使用
 
-安装 Node.js 24 或更新版本。检出仓库，或下载并解压 Release 源码，在源码根目录运行以下命令。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)
+安装 Node.js 24 或更新版本。打开最新正式版，下载并解压 `Source code`，在解压后的目录中运行以下命令。 [最新正式版](https://github.com/jn12-29/personal-planner/releases/latest)
 
 ```sh
 npm ci
@@ -18,19 +18,23 @@ npm start
 
 首次启动使用空工作区，打开 [本机工作区](http://127.0.0.1:5173/)。数据保存在 `~/Library/Application Support/Personal Planner/Production/`，更新时继续使用同一数据目录。
 
-需要后台运行、从其他设备访问或恢复数据时，按运维指南设置自己的 macOS launchd 和 Tailscale 地址。 [部署与数据维护](docs/OPERATIONS.md)
+后台运行、Tailscale 访问、升级和备份恢复见 [部署与数据维护](docs/OPERATIONS.md)。
 
 ## 连接 Shell Agent
 
-在能打开工作区的设备上下载并安装对应版本的 `planner-cli.tgz`。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)
+在能打开工作区的设备上安装或升级正式版 CLI。重装会保留已保存的地址和 clientId。
 
 ```sh
-npm install -g ./planner-cli.tgz
-planner config set server http://127.0.0.1:5173
-planner doctor
-planner --help
+npm install -g https://github.com/jn12-29/personal-planner/releases/latest/download/planner-cli.tgz
 ```
 
-从其他设备连接时，填写你在浏览器中使用的工作区地址。Agent 可读取工作区、交付变更文件，由你在网页修改建议、预览时间线并应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
+首次连接时，填写浏览器使用的工作区地址。以下命令使用本机默认地址。
+
+```sh
+planner config set server http://127.0.0.1:5173
+planner doctor
+```
+
+预发行版使用对应 Release 的固定 tag 下载地址。Agent 可读取工作区、交付变更文件，由你在网页编辑、预览并应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 
 [产品规格](design/PRODUCT_SPEC.md) · [参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [MIT](LICENSE)

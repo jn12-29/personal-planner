@@ -1585,6 +1585,23 @@ for (const [latency, interrupted] of [
       .locator(".change-group")
       .filter({ hasText: "例会重新安排" });
     const preview = dialog.locator(".change-timeline");
+    const timeline = preview.locator(".timeline");
+    const all = preview.getByRole("button", { name: "全部安排", exact: true });
+    const onlyChanges = preview.getByRole("button", {
+      name: "仅看变化",
+      exact: true,
+    });
+    const current = preview.getByRole("button", {
+      name: "当前安排",
+      exact: true,
+    });
+    const proposedPane = preview.getByRole("button", {
+      name: "拟应用安排",
+      exact: true,
+    });
+    const unchanged = timeline.getByText("拟取消的保留项目", { exact: true });
+    const meetingDate = (date: string, type: string) =>
+      timeline.getByLabel(new RegExp("项目例会 · " + date + " · .*" + type));
     await expect(preview.locator("summary").first()).toHaveText(
       /时间线预览 · 2 项/,
     );
@@ -1592,20 +1609,22 @@ for (const [latency, interrupted] of [
     await expect(
       preview.getByText(new RegExp("拟应用 第二条主线.*" + proposed)),
     ).toBeVisible();
-    await preview
-      .getByRole("button", { name: "当前安排", exact: true })
-      .click();
+    await current.click();
     await expect(
       preview.getByText(new RegExp("当前 第一条主线.*" + oldPlan)),
     ).toBeVisible();
-    await expect(
-      preview.getByText("拟取消的保留项目", { exact: true }),
-    ).toHaveCount(0);
+    await expect(onlyChanges).toHaveAttribute("aria-pressed", "true");
+    await expect(unchanged).toHaveCount(0);
     if (latency === 0) {
-      await page.screenshot({
-        path: info.outputPath("review-timeline.png"),
-        animations: "disabled",
-      });
+      await all.click();
+      await expect(unchanged).toBeVisible();
+      await expect(meetingDate(oldPlan, "计划日")).toBeVisible();
+      await proposedPane.click();
+      await expect(unchanged).toBeVisible();
+      await expect(meetingDate(proposed, "计划日")).toBeVisible();
+      await onlyChanges.click();
+      await expect(unchanged).toHaveCount(0);
+      await all.click();
     }
     await preview.locator("summary").first().click();
 
@@ -1646,6 +1665,18 @@ for (const [latency, interrupted] of [
     await expect(input).toHaveValue(finalPlan);
     const inputMs = performance.now() - moment;
     await group.getByRole("button", { name: "完成编辑", exact: true }).click();
+    if (latency === 0) {
+      await preview.locator("summary").first().click();
+      await expect(all).toHaveAttribute("aria-pressed", "true");
+      await expect(meetingDate(finalPlan, "计划日")).toBeVisible();
+      await expect(meetingDate(due, "截止日")).toBeVisible();
+      await expect(unchanged).toBeVisible();
+      await expect(meetingDate(proposed, "计划日")).toHaveCount(0);
+      await page.screenshot({
+        path: info.outputPath("review-timeline.png"),
+        animations: "disabled",
+      });
+    }
     const apply = dialog.getByRole("button", { name: /应用所选变更/ });
     await expect(apply).toBeEnabled();
     expect(

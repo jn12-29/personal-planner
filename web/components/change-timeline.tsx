@@ -43,6 +43,7 @@ export function ChangeTimeline({
   const state = useWorkspace();
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<"before" | "after">("after");
+  const [scope, setScope] = useState<"affected" | "all">("affected");
   const [limit, setLimit] = useState(12);
   const comparison = useMemo(() => {
     if (
@@ -149,19 +150,30 @@ export function ChangeTimeline({
                 显示更多变化
               </button>
             )}
-            <Segmented
-              name="时间线对比"
-              active={pane}
-              change={setPane}
-              options={[
-                ["before", "当前安排"],
-                ["after", "拟应用安排"],
-              ]}
-            />
+            <div className="change-timeline-controls">
+              <Segmented
+                name="时间线对比"
+                active={pane}
+                change={setPane}
+                options={[
+                  ["before", "当前安排"],
+                  ["after", "拟应用安排"],
+                ]}
+              />
+              <Segmented
+                name="时间线范围"
+                active={scope}
+                change={setScope}
+                options={[
+                  ["affected", "仅看变化"],
+                  ["all", "全部安排"],
+                ]}
+              />
+            </div>
             <Timeline
-              key={pane}
+              key={pane + ":" + scope}
               items={comparison[pane]}
-              visibleIds={comparison.ids}
+              visibleIds={scope === "affected" ? comparison.ids : undefined}
               today={today}
               start={today}
               span={8}

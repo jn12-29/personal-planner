@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0-rc.1",
+  "version": "1.2.0",
   "date": "2026-12-02",
   "environment": {
     "os": "macOS 26.6.1",
@@ -21,7 +21,7 @@
     "failed": 0,
     "flaky": 0,
     "skipped": 1,
-    "durationMs": 65595,
+    "durationMs": 64551,
     "skip": "HTTPS offline shell: mobile WebKit excluded by the suite, Chromium passed"
   },
   "reviewSimulation": [
@@ -29,26 +29,26 @@
       "browser": "chromium",
       "latency": 0,
       "interrupted": false,
-      "inputMs": 7.941375000002154,
-      "clickToResultMs": 64.29004200000054,
-      "reviewRequests": 2,
+      "inputMs": 8.762290999999095,
+      "clickToResultMs": 63.35720899999433,
+      "reviewRequests": 3,
       "submitRequests": 1
     },
     {
       "browser": "webkit-mobile",
       "latency": 0,
       "interrupted": false,
-      "inputMs": 17.07983399999648,
-      "clickToResultMs": 56.24120799999946,
-      "reviewRequests": 2,
+      "inputMs": 9.172459000001254,
+      "clickToResultMs": 44.10229200000322,
+      "reviewRequests": 3,
       "submitRequests": 1
     },
     {
       "browser": "chromium",
       "latency": 300,
       "interrupted": false,
-      "inputMs": 8.966208000005281,
-      "clickToResultMs": 832.4070839999986,
+      "inputMs": 12.360000000000582,
+      "clickToResultMs": 831.3738330000051,
       "reviewRequests": 2,
       "submitRequests": 1
     },
@@ -56,8 +56,8 @@
       "browser": "webkit-mobile",
       "latency": 300,
       "interrupted": false,
-      "inputMs": 12.567957999999635,
-      "clickToResultMs": 868.726208,
+      "inputMs": 12.776124999996682,
+      "clickToResultMs": 835.3862080000035,
       "reviewRequests": 2,
       "submitRequests": 1
     },
@@ -65,8 +65,8 @@
       "browser": "chromium",
       "latency": 900,
       "interrupted": false,
-      "inputMs": 9.32683299999917,
-      "clickToResultMs": 1356.4258340000015,
+      "inputMs": 8.287333000000217,
+      "clickToResultMs": 1332.4153329999972,
       "reviewRequests": 2,
       "submitRequests": 1
     },
@@ -74,8 +74,8 @@
       "browser": "webkit-mobile",
       "latency": 900,
       "interrupted": false,
-      "inputMs": 25.581458000000566,
-      "clickToResultMs": 1405.0654579999973,
+      "inputMs": 9.371207999996841,
+      "clickToResultMs": 1349.5068329999995,
       "reviewRequests": 2,
       "submitRequests": 1
     },
@@ -83,8 +83,8 @@
       "browser": "chromium",
       "latency": 900,
       "interrupted": true,
-      "inputMs": 11.33350000000064,
-      "clickToResultMs": 2630.0297500000015,
+      "inputMs": 7.96033300000272,
+      "clickToResultMs": 2628.709541999997,
       "reviewRequests": 5,
       "submitRequests": 2
     },
@@ -92,8 +92,8 @@
       "browser": "webkit-mobile",
       "latency": 900,
       "interrupted": true,
-      "inputMs": 18.648499999995693,
-      "clickToResultMs": 2784.9393750000017,
+      "inputMs": 14.14774999999645,
+      "clickToResultMs": 2668.251083000003,
       "reviewRequests": 5,
       "submitRequests": 2
     }
@@ -103,34 +103,36 @@
     "historyEntries": 1000,
     "records": 10000,
     "service": {
-      "commandP95Ms": 0.934375,
-      "searchP95Ms": 14.193208,
-      "bootstrapSerializeP95Ms": 14.953875,
-      "recordSearchP95Ms": 90.370583,
-      "recordPageP95Ms": 0.514458,
-      "contextP95Ms": 70.314667,
+      "commandP95Ms": 0.954583,
+      "searchP95Ms": 14.49975,
+      "bootstrapSerializeP95Ms": 15.269666,
+      "recordSearchP95Ms": 94.450334,
+      "recordPageP95Ms": 0.51325,
+      "contextP95Ms": 68.705875,
       "contextBytesMax": 73456,
-      "memoryP95Ms": 50.770459,
-      "memoryBytesMax": 11823
+      "memoryP95Ms": 51.589875,
+      "memoryBytesMax": 11802
     },
     "browser": [
       {
         "project": "chromium",
-        "firstContentP95Ms": 300.2749590000021,
-        "recordFirstContentP95Ms": 203.203125,
-        "loopbackHealthRoundTripP95Ms": 2.587208000000828,
-        "inputFeedbackP95Ms": 17,
+        "firstContentP95Ms": 288.3164160000015,
+        "recordFirstContentP95Ms": 182.19891700000153,
+        "loopbackHealthRoundTripP95Ms": 3.107625000000553,
+        "visibilityCommitP95Ms": 1,
+        "inputToFrameP95Ms": 17.699999928474426,
         "frameP95Ms": 16.700000000000045,
-        "idleFrameP95Ms": 16.799999999999955,
+        "idleFrameP95Ms": 16.80000000000001,
         "longTaskCount": 0,
         "samples": 16
       },
       {
         "project": "webkit-mobile",
-        "firstContentP95Ms": 292.499834000002,
-        "recordFirstContentP95Ms": 212.32491700000173,
-        "loopbackHealthRoundTripP95Ms": 6.328208999999333,
-        "inputFeedbackP95Ms": 20,
+        "firstContentP95Ms": 287.21058300000004,
+        "recordFirstContentP95Ms": 229.47795899999983,
+        "loopbackHealthRoundTripP95Ms": 2.7961250000007567,
+        "visibilityCommitP95Ms": 1,
+        "inputToFrameP95Ms": 20,
         "frameP95Ms": 19,
         "idleFrameP95Ms": 19,
         "longTaskCount": null,
@@ -139,35 +141,54 @@
     ]
   },
   "macTrial": {
-    "cli": {
-      "artifact": "planner-cli.tgz",
-      "globalInstall": "passed",
-      "fixedVersionReinstall": "passed",
-      "configurationPreserved": true,
-      "apiVersion": 1
-    },
+    "cleanInstallBuildStart": "passed",
     "edge": [
-      "open staged file",
-      "compare current and proposed timeline",
-      "apply two groups",
-      "undo batch"
+      "open file loaded from Windows",
+      "toggle changed-only and full schedule",
+      "edit date",
+      "compare current and proposed schedules",
+      "apply one group",
+      "confirm rollback initiated from Windows"
     ],
     "rollback": {
       "versions": [
-        "1.1.0",
         "1.2.0-rc.1",
-        "1.1.0"
+        "1.2.0",
+        "1.2.0-rc.1"
       ],
-      "itemPreserved": true,
-      "linkedRecordPreserved": true,
+      "restartPersistence": true,
+      "originalRecordPreserved": true,
       "restoredNewEpoch": true,
       "rolledBackNewRecord": true
     }
   },
   "pending": [
-    "physical Tailnet HTTP and non-allowlisted clients",
-    "physical mobile and Windows/Linux/WSL clients",
-    "GitHub-hosted CI",
-    "GitHub Release download"
-  ]
+    "physical mobile clients and their assistive technology",
+    "physical non-allowlisted device",
+    "system LaunchDaemon before login"
+  ],
+  "windowsTrial": {
+    "node": "25.9.0",
+    "cli": "1.2.0",
+    "apiVersion": 1,
+    "tailnetHttpHealthMs": [
+      76.3,
+      8.3,
+      7.2,
+      7.0,
+      7.7
+    ],
+    "scope": "Physical Windows device connected to the isolated Mac server over Tailnet",
+    "checks": [
+      "verified archive checksum",
+      "global install in isolated prefix",
+      "help",
+      "doctor",
+      "memory",
+      "load change file",
+      "verify change applied in Mac browser",
+      "undo over CLI",
+      "verify restored item"
+    ]
+  }
 }
