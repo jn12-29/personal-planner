@@ -32,6 +32,20 @@ CLI 与网页共用生产地址和白名单。连接方式、变更审阅与撤�
 已安装 LaunchDaemon 时，用 `deploy/macos/renew-certificate.sh MAGICDNS_NAME /absolute/cert.pem /absolute/key.pem` 续签并重载。证书与私钥放在同一本地目录，服务用户拥有读取权限。
 
 ## macOS 后台运行
+
+已安装到 `~/Library/LaunchAgents/com.personal-planner.app.plist` 的服务会在该账户登录后启动，由 launchd 在进程退出时重启。服务日志位于 `~/Library/Logs/Personal Planner/`。更新或恢复时，在登录账户下管理该服务。
+
+```sh
+launchctl print "gui/$(id -u)/com.personal-planner.app"
+launchctl kickstart -k "gui/$(id -u)/com.personal-planner.app"
+launchctl bootout "gui/$(id -u)/com.personal-planner.app"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.personal-planner.app.plist"
+```
+
+### 系统级服务
+
+需要在账户登录前启动时，使用系统级 LaunchDaemon。同一个工作区只运行一个服务实例。
+
 先完成前台验证并停止前台服务。使用普通 macOS 账户运行安装脚本，脚本会填充 [LaunchDaemon 模板](../deploy/macos/)，并通过 `sudo` 安装到系统域。以下参数使用实际 YAML 和日志目录。
 
 ```sh
