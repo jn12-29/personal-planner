@@ -80,7 +80,6 @@ export function recordPage(
   ];
   const bindings: SQLInputValue[] = [];
   const query = options.query?.toLowerCase().normalize("NFC");
-  const timezone = settings(db).timezone ?? "UTC";
   if (options.scope === "inbox") clauses.push("triaged = 0");
   if (options.itemId) {
     clauses.push(
@@ -89,33 +88,44 @@ export function recordPage(
     bindings.push(options.itemId);
   }
   if (query) {
-    db.function("planner_normalize", (value) =>
-      String(value).toLowerCase().normalize("NFC"),
+    db.function("planner_contains", { deterministic: true }, (value, term) =>
+      Number(
+        String(value).toLowerCase().normalize("NFC").includes(String(term)),
+      ),
     );
-    clauses.push(`(instr(planner_normalize(body), ?) > 0 OR id IN (
+    clauses.push(`(planner_contains(body, ?) OR id IN (
       WITH RECURSIVE matches(id) AS (
-        SELECT id FROM items WHERE instr(planner_normalize(title), ?) > 0
+        SELECT id FROM items WHERE planner_contains(title, ?)
         UNION SELECT i.id FROM matches m CROSS JOIN items i ON i.parent_id=m.id
       ) SELECT record_id FROM record_links JOIN matches ON item_id=matches.id
     ))`);
     bindings.push(query, query);
   }
   if (options.from || options.to) {
+    const timezone = settings(db).timezone ?? "UTC";
     db.function("planner_local_day", (value) =>
       localDay(new Date(String(value)), timezone),
     );
     const created = "planner_local_day(created_at)";
-    const date =
-      options.dateField === "occurrence"
-        ? "coalesce(occurred_on, " + created + ")"
-        : created;
+    const byOccurrence = options.dateField === "occurrence";
+    const date = byOccurrence
+      ? "coalesce(occurred_on, " + created + ")"
+      : created;
+    // An adjacent UTC day covers all workspace offsets before the exact local-day check.
+    const occurrence = byOccurrence ? "occurred_on IS NOT NULL OR " : "";
     if (options.from) {
-      clauses.push(date + " >= ?");
-      bindings.push(options.from);
+      clauses.push(
+        "(" + occurrence + "created_at >= coalesce(date(?, '-1 day'), ''))",
+        date + " >= ?",
+      );
+      bindings.push(options.from, options.from);
     }
     if (options.to) {
-      clauses.push(date + " <= ?");
-      bindings.push(options.to);
+      clauses.push(
+        "(" + occurrence + "created_at < coalesce(date(?, '+2 days'), '~'))",
+        date + " <= ?",
+      );
+      bindings.push(options.to, options.to);
     }
   }
   const where = " WHERE " + clauses.join(" AND ");

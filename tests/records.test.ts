@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runAgentCommand } from "../server/commands.ts";
-import { head, migrate, openDatabase, versionOf } from "../server/db.ts";
+import {
+  head,
+  migrate,
+  openDatabase,
+  putSettings,
+  versionOf,
+} from "../server/db.ts";
 import { digest, exportJson, importJson } from "../server/export.ts";
 import { getRecord, recordPage } from "../server/records.ts";
 import {
@@ -138,5 +144,50 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   assert.deepEqual(getRecord(db, id)?.links, []);
   old.close();
   restored.close();
+  db.close();
+});
+
+test("T06 — record filtering preserves Unicode and workspace date boundaries", () => {
+  const { db, send } = scenario();
+  putSettings(db, { timezone: "America/Los_Angeles", theme: "system" });
+
+  const late = randomUUID(),
+    midnight = randomUUID(),
+    occurred = randomUUID();
+  send(
+    { kind: "recordCreate", id: late, body: "Re\u0301sume\u0301 50% +" },
+    {
+      now: new Date("2026-12-02T07:59:59Z"),
+    },
+  );
+  send(
+    { kind: "recordCreate", id: midnight, body: "Résumé after midnight" },
+    {
+      now: new Date("2026-12-02T08:00:00Z"),
+    },
+  );
+  send(
+    {
+      kind: "recordCreate",
+      id: occurred,
+      body: "Résumé",
+      occurredOn: "2026-12-01",
+    },
+    {
+      now: new Date("2026-12-15T12:00:00Z"),
+    },
+  );
+
+  const filter = { query: "RÉSUMÉ", from: "2026-12-01", to: "2026-12-01" };
+  assert.deepEqual(
+    recordPage(db, filter).rows.map(({ id }) => id),
+    [late],
+  );
+  assert.deepEqual(
+    recordPage(db, { ...filter, dateField: "occurrence" }).rows.map(
+      ({ id }) => id,
+    ),
+    [occurred, late],
+  );
   db.close();
 });

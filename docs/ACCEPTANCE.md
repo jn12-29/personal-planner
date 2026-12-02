@@ -2,7 +2,7 @@
 
 ## 实测结果
 
-1.2.0 于 2026-12-02 在 macOS 26.6.1 arm64、Node 24.23.0 通过干净安装、类型检查、lint、生产构建、25 项单元及集成测试和 41 项浏览器测试。HTTPS 离线外壳在 Chromium 验证，移动 WebKit 跳过该用例。
+1.2.0 于 2026-12-02 在 macOS 26.6.1 arm64、Node 24.23.0 通过干净安装、类型检查、lint、生产构建、26 项单元及集成测试和 41 项浏览器测试。HTTPS 离线外壳在 Chromium 验证，移动 WebKit 跳过该用例。
 
 [验收矩阵](../design/PRODUCT_SPEC.md#验收矩阵) · [测量数据](evidence.json) · [GitHub Verify](https://github.com/jn12-29/personal-planner/actions/workflows/ci.yml) · [桌面审阅](screenshots/desktop-review-timeline.png) · [移动审阅](screenshots/mobile-review-timeline.png) · [移动深色](screenshots/mobile-review-dark.png)
 
@@ -13,7 +13,7 @@
 | Windows CLI 与 Tailnet T07–T09 | 在实体 Windows 用 Node 25.9.0 校验 tarball 并安装，执行 help、doctor、memory 和载入。Mac 网页修改并应用，Windows CLI 读取正式日期、执行整批撤销。Mac 再核对恢复，既有安排保持原值。该设备对隔离服务发送 5 次实际 HTTP 健康请求，耗时 7.0–76.3 ms。 |
 | 干净安装与恢复 A01、T01、T14 | 从独立源码目录安装、构建和启动。核对本机安全默认值、空库、保存后重启持久性。在隔离库执行升级及回滚，恢复前一快照，核对原始记录和新 epoch。 |
 | 安全与公开审查 S01–S05 | 集成测试验证 TCP 白名单、Host、Origin、TLS、未授权访问及敏感路径。审查拟公开源码、Git 对象、截图、fixture、日志和 CLI 制品。项目使用 MIT，生产构建包含第三方声明。 |
-| 工作区记忆与性能 A23、T17/T21 | 5,000 活跃事项、1,000 历史、10,000 记录。首屏 p95 分别为 288.3 ms 和 287.2 ms。记忆生成 p95 为 51.59 ms，最大 11,802 字节。保留远期截止、各记录章节、真实计数及 ID。 |
+| 工作区记忆与性能 A23、T17/T21 | 5,000 活跃事项、1,000 历史、10,000 记录。首屏 p95 分别为 288.3 ms 和 287.2 ms。记忆生成 p95 为 44.83 ms，最大 11,735 字节。保留远期截止、各记录章节、真实计数及 ID。 |
 
 ### 模拟 HTTP 延迟
 

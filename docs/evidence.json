@@ -12,7 +12,7 @@
     "lint": "passed",
     "productionBuild": "passed",
     "nodeTests": {
-      "passed": 25,
+      "passed": 26,
       "failed": 0
     }
   },
@@ -103,15 +103,15 @@
     "historyEntries": 1000,
     "records": 10000,
     "service": {
-      "commandP95Ms": 0.954583,
-      "searchP95Ms": 14.49975,
-      "bootstrapSerializeP95Ms": 15.269666,
-      "recordSearchP95Ms": 94.450334,
-      "recordPageP95Ms": 0.51325,
-      "contextP95Ms": 68.705875,
-      "contextBytesMax": 73456,
-      "memoryP95Ms": 51.589875,
-      "memoryBytesMax": 11802
+      "commandP95Ms": 1.3282500000000255,
+      "searchP95Ms": 13.940791999999988,
+      "bootstrapSerializeP95Ms": 13.803499999999985,
+      "recordSearchP95Ms": 69.18941699999993,
+      "recordPageP95Ms": 0.5271250000000691,
+      "contextP95Ms": 54.75500000000011,
+      "contextBytesMax": 73436,
+      "memoryP95Ms": 44.833167,
+      "memoryBytesMax": 11735
     },
     "browser": [
       {
