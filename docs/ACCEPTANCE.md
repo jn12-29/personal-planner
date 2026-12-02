@@ -17,7 +17,7 @@
 | 干净实例与数据维护 | 本机通过 | 临时用户数据路径从空库启动，默认仅监听回环，创建事项和记录、完成事项并验证重启持久化。在隔离库完成升级及回滚，恢复升级前的快照并核对事项、正文、关联与新 epoch。 |
 | Tailnet 访问控制 | 自动化与宿主机通过 | HTTP 集成测试验证 TCP 对端白名单、Host、Origin、TLS 和未授权客户端拒绝，并核对 CLI 与浏览器使用相同的访问条件。生产切换前校验数据库快照。宿主机从回环与 Tailnet 入口访问同一版本的网页、静态构建、工作区及 Agent memory。 |
 | 公开前审查 | 已完成候选审查 | Git 发布路径、主线历史、候选改动、文档、示例截图和制品未发现实际工作区数据、设备地址、私有配置或凭据。源码和 CLI 随附 MIT。浏览器构建附带第三方许可清单，含 Lucide 与 Feather 版权声明。 |
-| CI、版本和发布 | 本地通过 | 按 CI 顺序执行安装、静态检查、引擎和浏览器测试、构建及实际 CLI 安装。候选 tag、应用版号和包内版号一致。GitHub Actions 与 Release 下载路径待候选推送或发布授权后实测。 |
+| CI、版本和发布 | 本地通过 | 按 CI 顺序执行安装、静态检查、引擎和浏览器测试、构建及实际 CLI 安装。候选 tag、应用版号和包内版号一致。托管验证见 [Verify](https://github.com/jn12-29/personal-planner/actions/workflows/ci.yml)。 |
 
 ### 模拟 HTTP 延迟
 
@@ -36,4 +36,6 @@
 
 在隔离数据上执行贡献指南的检查。按矩阵编号筛选浏览器用例，例如 `npm run test:e2e -- -g T19`。审阅事务可运行 `node --test tests/change-sets.test.ts`，性能测量可运行 `node --test tests/performance.test.ts`。 [验证命令](../CONTRIBUTING.md)
 
-待测场景包括实体设备的 Tailnet HTTP RTT、跨设备操作和未授权设备访问，Windows、Linux/WSL CLI，读屏和实际缩放，LaunchDaemon 开机，以及 GitHub Actions 和 Release 下载。
+A23 同时记录折叠操作更新内容可见性的耗时、点击至下一帧耗时、操作和空闲的帧间隔。自动化检查可见性更新 p95 ≤ 100 ms。实机验收继续检查完整的输入反馈和帧率。
+
+待测场景包括实体设备的 Tailnet HTTP RTT、跨设备操作和未授权设备访问，Windows、Linux/WSL CLI，读屏和实际缩放，LaunchDaemon 开机，以及 Release 下载。
