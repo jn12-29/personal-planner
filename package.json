@@ -14,7 +14,7 @@
     "backup": "node server/cli.js backup",
     "restore": "node server/cli.js restore",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
     "test:e2e": "node tests/e2e-run.ts",
     "export": "node server/cli.js export",
     "doctor": "node server/cli.js doctor",
