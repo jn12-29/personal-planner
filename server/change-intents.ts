@@ -7,9 +7,10 @@ import {
 } from "../shared/change-intents.ts";
 import { changeFileSchema } from "../shared/change-sets.ts";
 import { recordHeading } from "../shared/model.ts";
-import { findChangeSet, loadChangeSet } from "./change-sets.ts";
+import { dependencies, findChangeSet, loadChangeSet } from "./change-sets.ts";
 import { getItem, head } from "./db.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
+import { deterministicId } from "./identity.ts";
 import { paths } from "./queries.ts";
 import { getRecord } from "./records.ts";
 
@@ -44,9 +45,15 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
       ).join("."),
     });
   }
-  const { id, name, replace, intent, context } = parsed.data;
+  const { name, replace, intent, context } = parsed.data;
+  const now = head(db);
+  if (context && context.epoch !== now.epoch)
+    conflict("WORKSPACE_RESET", "工作区已更换，请重新读取后再送审。");
+  const id = intent.key
+    ? deterministicId(JSON.stringify(["change-intent", now.epoch, intent.key]))
+    : parsed.data.id;
   const loadHash = createHash("sha256")
-    .update(JSON.stringify(parsed.data))
+    .update(JSON.stringify(intent.key ? intent : parsed.data))
     .digest("hex");
   const existing = findChangeSet(db, id);
   if (existing) {
@@ -54,9 +61,6 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
       conflict("COMMAND_ID_REUSED", "相同送审 ID 已用于不同内容。");
     return existing;
   }
-  const now = head(db);
-  if (context && context.epoch !== now.epoch)
-    conflict("WORKSPACE_RESET", "工作区已更换，请重新读取后再送审。");
   if (context && context.revision !== now.revision)
     conflict("REVISION_CHANGED", "工作区已变动，请重新读取后再送审。", {
       revision: now.revision,
@@ -168,11 +172,46 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
   }
 
   const title = intent.title ?? "工作区变更";
-  const groups = (
-    "groups" in intent ? intent.groups : [{ title, actions: intent.actions }]
-  ).map((group) => {
+  const declaredGroups =
+    "groups" in intent
+      ? intent.groups
+      : [
+          {
+            title,
+            as: undefined,
+            dependsOn: [],
+            reason: "",
+            refs: [],
+            actions: intent.actions,
+          },
+        ];
+  const names = new Map<string, string>();
+  const indexedGroups = declaredGroups.map((group) => {
     const id = randomUUID();
-    const dependsOn = new Set<string>();
+    if (group.as) {
+      if (names.has(group.as))
+        reject("CHANGE_DEPENDENCY", "变更组别名重复：" + group.as);
+      names.set(group.as, id);
+    }
+    return { ...group, id };
+  });
+  const linkedGroups = indexedGroups.map((group) => ({
+    ...group,
+    dependsOn: group.dependsOn.map((name) => {
+      const id = names.get(name);
+      if (!id)
+        reject("CHANGE_DEPENDENCY", "找不到依赖的变更组：" + name, {
+          groupTitle: group.title,
+        });
+      return id;
+    }),
+  }));
+  const groups = dependencies(
+    { groups: linkedGroups },
+    linkedGroups.map(({ id }) => id),
+  ).map((group) => {
+    const id = group.id;
+    const dependsOn = new Set(group.dependsOn);
     function target(
       type: TargetType,
       reference: IntentReference,
@@ -202,28 +241,16 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     function compile(intent: ChangeIntent): object[] {
       switch (intent.kind) {
         case "create": {
-          const { as, parent, plannedDate, dueDate, ...action } = intent;
+          const { as, parent, ...action } = intent;
           const parentId = placement(parent);
           const id = created("item", as, {
             title: action.title,
             notes: action.notes,
-            plannedDate: plannedDate ?? null,
-            dueDate: dueDate ?? null,
+            plannedDate: action.plannedDate ?? null,
+            dueDate: action.dueDate ?? null,
             followupDate: null,
           });
-          const result: object[] = [{ ...action, id, parentId }];
-          const dates = {
-            ...(plannedDate && { plannedDate }),
-            ...(dueDate && { dueDate }),
-          };
-          if (Object.keys(dates).length)
-            result.push({
-              kind: "update",
-              id,
-              fields: dates,
-              base: baseFields(dates, { plannedDate: null, dueDate: null }),
-            });
-          return result;
+          return [{ ...action, id, parentId }];
         }
         case "move": {
           const { item, parent, before, ...action } = intent;
@@ -331,10 +358,8 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
       title: group.title,
       actions,
       dependsOn: [...dependsOn],
-      ...("reason" in group && {
-        reason: group.reason,
-        refs: sources(group.refs),
-      }),
+      reason: group.reason,
+      refs: sources(group.refs),
     };
   });
   const file = changeFileSchema.safeParse({

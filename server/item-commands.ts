@@ -411,7 +411,7 @@ export function applyItem(m: Mutation, command: SingleCommand): string {
   if (command.kind === "create") {
     const attention =
       command.attention ?? (command.parentId ? "none" : "inbox");
-    createItem(m, { ...command, attention });
+    createItem(m, { ...command, attention }, command);
     return command.parentId
       ? "已添加子事项"
       : attention === "inbox"

@@ -347,13 +347,11 @@ try {
           const retryFile = values.file ?? saveRetryFile(randomUUID(), payload);
           throw new CliError(
             "NETWORK",
-            "The review might already be staged. Check with planner changes show " +
-              payload?.id +
-              ", or retry with planner changes load --file " +
+            "The review might already be staged. Retry the same request with planner changes load --file " +
               JSON.stringify(retryFile) +
               ".",
             5,
-            { id: payload?.id, retryFile },
+            { retryFile },
           );
         }
       } else if (["show", "preview", "apply", "discard"].includes(operation)) {

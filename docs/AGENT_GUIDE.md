@@ -54,12 +54,14 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
    planner changes load intent.json --context snapshot.json
    ```
 
-   如果连接中断，CLI 会给出核对用的审阅 ID 和重试文件。用 `planner changes load --file PATH` 重发同一次送审。
+   如果连接中断，CLI 会给出重试文件。用 `planner changes load --file PATH` 重发同一次送审。定期任务可在意图顶层加 `"key": "weekly-review-2026-12-07"`。同一工作区中，重复送审相同意图会返回原审阅，即使原批次已应用。改动意图后使用新的 key。
 
 3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
 
-用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。引用前面新建的对象时用 `$别名`，Planner 会补齐组依赖。需要注明依据时，用 `refs` 引用已有对象，例如 `{"record":"试验观察"}`。顶层依据适用于所有组，组内依据只适用于该组。用 `planner describe --json` 查看完整 schema。
+用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。给前置组写 `"as": "prepare"`，后续组用 `"dependsOn": ["prepare"]` 声明依赖，Planner 会按依赖顺序执行。引用先创建的对象时用 `$别名`，Planner 会补齐组依赖。同一字段的连续修改按动作顺序执行。每份意图最多 40 组和 200 个动作，创建事项时可在同一动作设置计划日和截止日。
+
+需要注明依据时，用 `refs` 引用已有对象，例如 `{"record":"试验观察"}`。顶层依据适用于所有组，组内依据只适用于该组。用 `planner describe --json` 查看完整 schema。
 
 CLI 也可审阅并应用已获授权的明确选择，预览会包含网页草稿的最终编辑值。
 

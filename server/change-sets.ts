@@ -2,7 +2,7 @@ import { recordHeading } from "../shared/model.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual as equal } from "node:util";
-import { agentActionSchema } from "../shared/commands.ts";
+import { agentActionSchema, maxAgentActions } from "../shared/commands.ts";
 import {
   dateFields,
   labels,
@@ -68,7 +68,9 @@ function requireOpen(db: DatabaseSync, id: string) {
   return set;
 }
 
-export function dependencies(file: ChangeFile, selected: string[]) {
+export function dependencies<
+  Group extends Pick<ChangeGroup, "id" | "dependsOn">,
+>(file: { groups: Group[] }, selected: string[]) {
   const map = new Map(file.groups.map((group) => [group.id, group]));
   if (map.size !== file.groups.length)
     reject("CHANGE_GROUP", "变更组 ID 重复。");
@@ -76,7 +78,7 @@ export function dependencies(file: ChangeFile, selected: string[]) {
     if (!map.has(id)) reject("CHANGE_SELECTION", "找不到选中的变更组。");
   const visiting = new Set<string>(),
     added = new Set<string>();
-  const groups: ChangeGroup[] = [];
+  const groups: Group[] = [];
   function visit(id: string) {
     if (added.has(id)) return;
     const group = map.get(id);
@@ -119,6 +121,8 @@ function inspect(
   changed?: (index: number) => void,
 ) {
   let log: MutationLog | undefined;
+  const actions: AgentAction[] = [];
+  const checkedFields = new Map<string, Set<string>>();
   const result = runAgentCommand(
     db,
     "preview",
@@ -127,8 +131,42 @@ function inspect(
       log = changes;
     },
     changed,
+    (mutation, original) => {
+      let action = original;
+      if (original.kind === "update" || original.kind === "recordUpdate") {
+        const change =
+          original.kind === "update"
+            ? mutation.itemChanges.get(original.id)
+            : mutation.recordChanges.get(original.id);
+        const key = original.kind + ":" + original.id;
+        const fields = checkedFields.get(key) ?? new Set<string>();
+        const updated = { ...original };
+        updated.base = { ...updated.base };
+        const base = props(updated.base);
+        const current = change
+          ? change.after
+          : fields.size
+            ? entity(db, original)
+            : null;
+        for (const field of Object.keys(original.fields)) {
+          if (
+            current &&
+            (fields.has(field) ||
+              (change &&
+                (change.before === null ||
+                  equal(props(change.before)[field], base[field]))))
+          )
+            base[field] = props(current)[field];
+          fields.add(field);
+        }
+        checkedFields.set(key, fields);
+        action = updated;
+      }
+      actions.push(action);
+      return action;
+    },
   );
-  return { result, log: log! };
+  return { result, log: log!, actions };
 }
 
 function toEnvelope(
@@ -239,8 +277,11 @@ export function loadChangeSet(
 
 function inspectChangeFile(db: DatabaseSync, file: ChangeFile) {
   const now = head(db);
-  if (file.groups.reduce((sum, group) => sum + group.actions.length, 0) > 100)
-    reject("INVALID_CHANGE_FILE", "一份文件最多有 100 个操作。");
+  if (
+    file.groups.reduce((sum, group) => sum + group.actions.length, 0) >
+    maxAgentActions
+  )
+    reject("INVALID_CHANGE_FILE", `一份文件最多有 ${maxAgentActions} 个操作。`);
   checkSources(db, file, file.groups);
   const before: ChangeSet["before"] = {};
   for (const group of file.groups) {
@@ -357,7 +398,6 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
     );
     const draft = structuredClone(original);
     const raw = props(draft);
-    const newDates: Record<string, EditValue> = {};
     let skip = false;
     for (const edit of relevant) {
       const { key, value, keep, confirmedBase } = edit;
@@ -370,11 +410,6 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
           if (confirmedBase !== undefined)
             props(draft.base)[key] = confirmedBase;
         }
-      } else if (
-        draft.kind === "create" &&
-        (key === "plannedDate" || key === "dueDate")
-      ) {
-        if (!keep && value !== null) newDates[key] = value!;
       } else if (draft.kind === "repeat") {
         if (key === "period" && value === null && !keep) {
           draft.rule = null;
@@ -422,27 +457,6 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
           relevant.at(-1)?.key,
       });
     actions.push({ action: valid.data, index });
-    if (Object.keys(newDates).length) {
-      const update = agentActionSchema.safeParse({
-        kind: "update",
-        id: draft.id,
-        fields: newDates,
-        base: Object.fromEntries(
-          Object.keys(newDates).map((key) => [key, null]),
-        ),
-      });
-      if (!update.success)
-        reject(
-          "INVALID_CHANGE_VALUE",
-          "「" + group.title + "」中的日期无效。",
-          {
-            groupId: group.id,
-            actionIndex: index,
-            field: Object.keys(newDates)[0],
-          },
-        );
-      actions.push({ action: update.data, index });
-    }
   });
   return actions;
 }
@@ -453,35 +467,21 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
   const groups = set.file.groups.map((group) => {
     const members = group.actions.map((action, index) => {
       const current = entity(db, action);
-      const fields: ChangeField[] = editableKeys(action)
-        .filter(
-          (key) =>
-            !(
-              action.kind === "create" &&
-              ["plannedDate", "dueDate"].includes(key) &&
-              group.actions.some(
-                (next) =>
-                  next.kind === "update" &&
-                  next.id === action.id &&
-                  key in next.fields,
-              )
-            ),
-        )
-        .map((key) => ({
-          key,
-          original: originalValue(action, key),
-          current: currentValue(db, action, key),
-          base:
-            action.kind === "update" || action.kind === "recordUpdate"
-              ? plain(props(action.base)[key])
-              : undefined,
-          canKeep:
-            key !== "itemId" &&
-            (action.kind === "update" ||
-              action.kind === "recordUpdate" ||
-              action.kind === "move" ||
-              action.kind === "recordLink"),
-        }));
+      const fields: ChangeField[] = editableKeys(action).map((key) => ({
+        key,
+        original: originalValue(action, key),
+        current: currentValue(db, action, key),
+        base:
+          action.kind === "update" || action.kind === "recordUpdate"
+            ? plain(props(action.base)[key])
+            : undefined,
+        canKeep:
+          key !== "itemId" &&
+          (action.kind === "update" ||
+            action.kind === "recordUpdate" ||
+            action.kind === "move" ||
+            action.kind === "recordLink"),
+      }));
       return {
         index,
         kind: action.kind,
@@ -669,8 +669,6 @@ export function reviewChanges(
     actions.map((operation) => ({ ...operation, group })),
   );
   if (!actions.length) reject("CHANGE_EMPTY", "所选组没有待应用的变更。");
-  if (actions.length > 100)
-    reject("INVALID_CHANGE_VALUE", "合成后最多可应用 100 个操作。");
   if (now.revision !== set.file.baseRevision)
     for (const { action, group } of actions)
       checkStructure(
@@ -682,11 +680,11 @@ export function reviewChanges(
         group.id,
       );
 
-  const final = actions.map(({ action }) => action);
+  const executionIdentity = { ...identity, baseRevision: now.revision };
   const command = toEnvelope(
     set.file,
-    { ...identity, baseRevision: now.revision },
-    final,
+    executionIdentity,
+    actions.map(({ action }) => action),
   );
   const effective = new Set<string>();
   let checked: ReturnType<typeof inspect>;
@@ -721,27 +719,33 @@ export function reviewChanges(
       baseRevision: now.revision,
       draftRevision,
     };
-  return runAgentCommand(db, "apply", command, (applied: CommandResult) => {
-    if (!applied.undoId) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
-    writeChangeSet(db, {
-      ...set,
-      state: "applied",
-      execution: {
-        identity: selection,
-        groups,
-        actions: final,
-        undoId: applied.undoId,
-        commandBaseRevision: now.revision,
-        submittedDraftRevision,
-        skipped: set.file.groups
-          .map(({ id }) => id)
-          .filter((id) => !effective.has(id)),
-        editedGroups: groups.filter((id) =>
-          set.draft.edits.some((edit) => edit.groupId === id),
-        ),
-      },
-    });
-  });
+  const final = checked.actions;
+  return runAgentCommand(
+    db,
+    "apply",
+    toEnvelope(set.file, executionIdentity, final),
+    (applied: CommandResult) => {
+      if (!applied.undoId) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
+      writeChangeSet(db, {
+        ...set,
+        state: "applied",
+        execution: {
+          identity: selection,
+          groups,
+          actions: final,
+          undoId: applied.undoId,
+          commandBaseRevision: now.revision,
+          submittedDraftRevision,
+          skipped: set.file.groups
+            .map(({ id }) => id)
+            .filter((id) => !effective.has(id)),
+          editedGroups: groups.filter((id) =>
+            set.draft.edits.some((edit) => edit.groupId === id),
+          ),
+        },
+      });
+    },
+  );
 }
 
 export function syncChangeReview(

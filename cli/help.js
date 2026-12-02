@@ -104,13 +104,13 @@ Write an intent using a recordCreate action with triaged: true, reviewPeriod: { 
 When referring to existing objects, save planner workspace --limit 1 --json (or planner context ID --json) before reading and planning. Then run:
   planner changes load intent.json --context snapshot.json
 
-Use a unique exact item title or full path with " / ", an exact record heading, or { "id": "UUID" } to disambiguate. A creation can declare an optional "as" alias for later references. An optional "groups" array of { "title", "actions" } replaces "actions" when review needs separate selections.`,
+Use a unique exact item title or full path with " / ", an exact record heading, or { "id": "UUID" } to disambiguate. A creation can declare an "as" alias for later references. Use groups with "as" and "dependsOn" for explicit dependencies. An optional top-level "key" makes repeated loads of the same intent return the existing review.`,
   ],
   "changes load": [
     "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
     `Stage a short JSON intent. Use - to read JSON from stdin. For existing targets, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates. If the connection is interrupted, use --file with the saved retry request printed by the CLI.
 
-Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. See planner changes --help for an example and planner describe --json for the schema.`,
+Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. A group can also add "dependsOn": ["groupAlias"], referring to another group's "as". Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. Each intent supports up to 200 actions across up to 40 groups. See planner changes --help for an example and planner describe --json for the schema.`,
   ],
   "changes show": [
     "planner changes show [ID] --json",

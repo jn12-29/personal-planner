@@ -9,6 +9,7 @@ import {
 } from "./records.ts";
 
 export const idSchema = z.uuid();
+export const maxAgentActions = 200;
 const title = z
   .string()
   .trim()
@@ -69,6 +70,8 @@ export const reversibleItemCommands = [
     notes: notes.default(""),
     parentId: idSchema.nullable().default(null),
     attention: attention.optional(),
+    plannedDate: date.optional(),
+    dueDate: date.optional(),
   }),
   update,
   move,
@@ -158,7 +161,7 @@ export const agentBatchSchema = commandIdentity.extend({
   payload: z.strictObject({
     kind: z.literal("agentBatch"),
     summary: z.string().trim().min(1).max(200),
-    actions: z.array(agentActionSchema).min(1).max(100),
+    actions: z.array(agentActionSchema).min(1).max(maxAgentActions),
   }),
 });
 

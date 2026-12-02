@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { loadChangeIntent } from "../server/change-intents.ts";
-import { activeChangeSet, reviewChanges } from "../server/change-sets.ts";
+import {
+  activeChangeSet,
+  reviewChanges,
+  saveChangeDraft,
+} from "../server/change-sets.ts";
 import { getItem, head } from "../server/db.ts";
 import { PlannerError } from "../server/errors.ts";
 import { getRecord } from "../server/records.ts";
+import { maxChangeGroups } from "../shared/change-sets.ts";
+import { maxAgentActions } from "../shared/commands.ts";
 import { scenario } from "./helpers.ts";
 
 test("Short intents compile names, dates, sources and cross-group aliases into reviewable changes", () => {
@@ -155,5 +161,192 @@ test("Short intents identify ambiguous targets and reject stale or missing conte
   });
   assert.equal(fresh.file.baseRevision, head(db).revision);
   assert.deepEqual(activeChangeSet(db), fresh);
+  db.close();
+});
+
+test("Intent dependencies run in order and sequential field edits preserve conflict detection", () => {
+  const { db, create, send } = scenario();
+  const item = create("主题");
+  const record = randomUUID();
+  send({ kind: "recordCreate", id: record, body: "草稿" });
+  const context = head(db);
+  const groups = [
+    {
+      as: "finish",
+      title: "第二步",
+      dependsOn: ["setup"],
+      actions: [
+        { kind: "update", item: { id: item }, fields: { title: "定稿" } },
+        {
+          kind: "recordUpdate",
+          record: { id: record },
+          fields: { body: "最终观察" },
+        },
+      ],
+    },
+    {
+      as: "setup",
+      title: "第一步",
+      actions: [
+        { kind: "update", item: { id: item }, fields: { title: "初步更新" } },
+        {
+          kind: "recordUpdate",
+          record: { id: record },
+          fields: { body: "初步观察" },
+        },
+      ],
+    },
+  ];
+  const request = { id: randomUUID(), name: "sequence.json", context };
+  for (const name of ["finish", "missing"]) {
+    assert.throws(
+      () =>
+        loadChangeIntent(db, {
+          ...request,
+          intent: { groups: [groups[0], { ...groups[1], dependsOn: [name] }] },
+        }),
+      (error) =>
+        error instanceof PlannerError &&
+        error.details.code === "CHANGE_DEPENDENCY",
+    );
+  }
+  const staged = loadChangeIntent(db, { ...request, intent: { groups } });
+  const [setup, finish] = staged.file.groups;
+  assert.deepEqual(finish.dependsOn, [setup.id]);
+  const draft = saveChangeDraft(db, staged.file.id, {
+    revision: staged.draft.revision,
+    selected: [finish.id],
+    edits: [
+      {
+        groupId: setup.id,
+        action: 0,
+        key: "title",
+        value: "人工修改的中间标题",
+      },
+    ],
+  });
+  const identity = {
+    epoch: context.epoch,
+    baseRevision: context.revision,
+    clientId: randomUUID(),
+    commandId: randomUUID(),
+    draftRevision: draft.revision,
+    selected: [finish.id],
+  };
+  const preview = reviewChanges(db, staged.file.id, identity, false);
+  assert.ok("required" in preview);
+  assert.deepEqual(preview.required, [setup.id]);
+  assert.equal(preview.patch.items[0].title, "定稿");
+  assert.equal(preview.patch.records?.[0].body, "最终观察");
+  assert.equal(getItem(db, item)?.title, "主题");
+  send({
+    kind: "update",
+    id: item,
+    fields: { title: "其他设备" },
+    base: { title: "主题" },
+  });
+  assert.throws(
+    () => reviewChanges(db, staged.file.id, identity, true),
+    (error) =>
+      error instanceof PlannerError && error.details.code === "FIELD_CONFLICT",
+  );
+  const confirmed = saveChangeDraft(db, staged.file.id, {
+    ...draft,
+    edits: [{ ...draft.edits[0], confirmedBase: "其他设备" }],
+  });
+  const applied = reviewChanges(
+    db,
+    staged.file.id,
+    {
+      ...identity,
+      draftRevision: confirmed.revision,
+      baseRevision: head(db).revision,
+    },
+    true,
+  );
+  assert.ok(applied.undoId);
+  assert.equal(getItem(db, item)?.title, "定稿");
+  assert.equal(getRecord(db, record)?.body, "最终观察");
+  db.close();
+});
+
+test("Keyed intents reuse applied reviews and dated actions count once at the batch limit", () => {
+  const { db } = scenario();
+  const actions = Array.from({ length: maxAgentActions }, (_, index) => ({
+    kind: "create",
+    title: "大批量事项 " + index,
+    plannedDate: "2026-12-07",
+    dueDate: "2026-12-09",
+  }));
+  const groups = Array.from({ length: maxChangeGroups }, (_, index) => ({
+    title: "一组 " + index,
+    actions: actions.slice(index * 5, (index + 1) * 5),
+  }));
+  const request = {
+    id: randomUUID(),
+    name: "batch.json",
+    intent: { key: "scheduled-batch", groups },
+  };
+  assert.throws(
+    () =>
+      loadChangeIntent(db, {
+        ...request,
+        intent: {
+          groups: [
+            { ...groups[0], actions: [...groups[0].actions, actions[0]] },
+            ...groups.slice(1),
+          ],
+        },
+      }),
+    (error) =>
+      error instanceof PlannerError && error.details.code === "INVALID_INTENT",
+  );
+  const staged = loadChangeIntent(db, request);
+  assert.equal(
+    staged.file.groups.flatMap(({ actions }) => actions).length,
+    maxAgentActions,
+  );
+  const context = head(db);
+  const result = reviewChanges(
+    db,
+    staged.file.id,
+    {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: context.epoch,
+      baseRevision: context.revision,
+      draftRevision: staged.draft.revision,
+      selected: staged.draft.selected,
+    },
+    true,
+  );
+  assert.equal(result.patch.items.length, maxAgentActions);
+  assert.ok(
+    result.patch.items.every(
+      ({ plannedDate, dueDate }) =>
+        plannedDate === "2026-12-07" && dueDate === "2026-12-09",
+    ),
+  );
+  const applied = loadChangeIntent(db, {
+    ...request,
+    id: randomUUID(),
+    name: "renamed.json",
+    context: head(db),
+  });
+  assert.equal(applied.file.id, staged.file.id);
+  assert.equal(applied.state, "applied");
+  assert.equal(activeChangeSet(db), null);
+  assert.throws(
+    () =>
+      loadChangeIntent(db, {
+        ...request,
+        id: randomUUID(),
+        intent: { ...request.intent, title: "其他内容" },
+      }),
+    (error) =>
+      error instanceof PlannerError &&
+      error.details.code === "COMMAND_ID_REUSED",
+  );
+  assert.equal(head(db).revision, result.revision);
   db.close();
 });

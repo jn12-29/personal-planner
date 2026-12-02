@@ -18,6 +18,7 @@ import {
 } from "../shared/model.ts";
 import { getItem, getSeries, head, settings, transaction } from "./db.ts";
 import { PlannerError, conflict, reject } from "./errors.ts";
+import { deterministicId } from "./identity.ts";
 import { applyItem, sortTree } from "./item-commands.ts";
 import { Mutation, type MutationLog } from "./mutation.ts";
 import {
@@ -30,6 +31,13 @@ import type { RecordCommand } from "../shared/records.ts";
 
 export const undoLifetime = 30 * 86_400_000;
 type CommandEnvelope = Envelope | z.output<typeof agentBatchSchema>;
+type BatchAction = z.output<
+  typeof agentBatchSchema
+>["payload"]["actions"][number];
+type ResolveBatchAction = (
+  mutation: Mutation,
+  action: BatchAction,
+) => BatchAction;
 
 function undo(
   m: Mutation,
@@ -239,6 +247,7 @@ function apply(
   envelope: CommandEnvelope,
   expiration: string,
   onChangedAction?: (index: number) => void,
+  resolveAction?: ResolveBatchAction,
 ) {
   const payload = envelope.payload;
   if (
@@ -248,9 +257,10 @@ function apply(
   )
     return undo(m, envelope, payload, expiration);
   if (payload.kind === "agentBatch") {
-    payload.actions.forEach((action, actionIndex) => {
+    payload.actions.forEach((original, actionIndex) => {
       const before = m.changesMade;
       try {
+        const action = resolveAction?.(m, original) ?? original;
         if (action.kind.startsWith("record"))
           applyRecord(m, action as RecordCommand, "agent");
         else applyItem(m, action as SingleCommand);
@@ -324,6 +334,7 @@ export function runAgentCommand(
   request: unknown,
   observe?: (result: CommandResult, changes: MutationLog) => void,
   onChangedAction?: (index: number) => void,
+  resolveAction?: ResolveBatchAction,
 ) {
   const envelope =
     route === "undo"
@@ -336,6 +347,7 @@ export function runAgentCommand(
     route === "preview",
     observe,
     onChangedAction,
+    resolveAction,
   );
 }
 
@@ -356,6 +368,7 @@ function executeCommand(
   preview = false,
   observe?: (result: CommandResult, changes: MutationLog) => void,
   onChangedAction?: (index: number) => void,
+  resolveAction?: ResolveBatchAction,
 ): CommandResult {
   const payload = envelope.payload;
   const hash = createHash("sha256")
@@ -410,22 +423,16 @@ function executeCommand(
 
       const revision = snapshot.revision + 1;
       let sequence = 0;
-      const m = new Mutation(db, revision, time, () => {
-        const hash = createHash("sha256")
-          .update(envelope.commandId + ":" + sequence++)
-          .digest();
-        hash[6] = (hash[6] & 0x0f) | 0x40;
-        hash[8] = (hash[8] & 0x3f) | 0x80;
-        const value = hash.subarray(0, 16).toString("hex");
-        return [
-          value.slice(0, 8),
-          value.slice(8, 12),
-          value.slice(12, 16),
-          value.slice(16, 20),
-          value.slice(20),
-        ].join("-");
-      });
-      const message = apply(m, envelope, expiration, onChangedAction);
+      const m = new Mutation(db, revision, time, () =>
+        deterministicId(envelope.commandId + ":" + sequence++),
+      );
+      const message = apply(
+        m,
+        envelope,
+        expiration,
+        onChangedAction,
+        resolveAction,
+      );
       m.assertInvariants();
       const hasChange =
         m.itemChanges.size ||

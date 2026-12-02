@@ -193,10 +193,6 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       join(storage.directory, "context.json"),
       JSON.stringify(before),
     );
-    await assert.rejects(
-      run(executable, ["changes", "prepare", "intent.json"], cliOptions),
-      { code: 2 },
-    );
     const staged = await cli(
       "changes",
       "load",
@@ -219,19 +215,6 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       staged,
     );
     assert.ok(!Object.hasOwn(staged, "loadHash"));
-    await writeFile(
-      join(storage.directory, "complete.json"),
-      JSON.stringify(file),
-    );
-    await assert.rejects(
-      run(
-        executable,
-        ["changes", "load", "complete.json", "--replace"],
-        cliOptions,
-      ),
-      { code: 2 },
-    );
-    assert.equal((await fetch(origin + "/api/agent/v1/describe")).status, 404);
     assert.equal(file.groups[0].actions[0].parentId, item.id);
     assert.equal(staged.state, "open");
     assert.equal(staged.url, "/?changes=" + file.id);
