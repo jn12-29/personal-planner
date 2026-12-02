@@ -23,7 +23,7 @@ const test = base.extend<{
 }>({
   large: [false, { option: true }],
   agentEnabled: [false, { option: true }],
-  host: async ({ large, agentEnabled }, use) => {
+  host: async ({ large, agentEnabled, context }, use) => {
     const storage = await temporary();
     const port = await freePort();
     if (large) {
@@ -50,8 +50,13 @@ const test = base.extend<{
     try {
       await use({ origin: server.origin, dataDir: storage.dataDir });
     } finally {
-      await server.stop();
-      await storage.dispose();
+      // Close the client's polling and request connections before the HTTP listener.
+      try {
+        await context.close();
+      } finally {
+        await server.stop();
+        await storage.dispose();
+      }
     }
   },
 });
