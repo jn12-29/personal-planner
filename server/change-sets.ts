@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual as equal } from "node:util";
 import { agentActionSchema } from "../shared/commands.ts";
-import { labels, type Item, type CommandResult } from "../shared/model.ts";
+import {
+  dateFields,
+  labels,
+  type Item,
+  type CommandResult,
+} from "../shared/model.ts";
 import type { PlannerRecord } from "../shared/records.ts";
 import {
   changeDraftSchema,
@@ -148,6 +153,33 @@ function logBefore(log: MutationLog): ChangeSet["before"][string] {
   ].filter((entry) => entry.value !== null);
 }
 
+function riskyGroups(file: ChangeFile, before: ChangeSet["before"]) {
+  const retimes = new Map(
+    file.groups.map((group) => {
+      const existing = new Set(
+        before[group.id]
+          .filter((entry) => entry.type === "item")
+          .map(({ id }) => id),
+      );
+      const actions = group.actions.filter(
+        (action) =>
+          action.kind === "update" &&
+          existing.has(action.id) &&
+          dateFields.some((field) => field in action.fields),
+      );
+      return [group.id, actions.length];
+    }),
+  );
+  const bulk = [...retimes.values()].reduce((sum, count) => sum + count, 0) > 5;
+  return new Set(
+    file.groups
+      .filter(
+        (group) => riskyChange(group) || (bulk && retimes.get(group.id)! > 0),
+      )
+      .map(({ id }) => id),
+  );
+}
+
 export function loadChangeSet(db: DatabaseSync, input: unknown) {
   const parsed = changeLoadSchema.safeParse(input);
   if (!parsed.success)
@@ -194,52 +226,13 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
   const open = activeChangeSet(db);
   if (open && !replace)
     conflict("CHANGE_ALREADY_OPEN", "已有一份待审阅文件，可先处理或显式替换。");
-  if (file.groups.reduce((sum, group) => sum + group.actions.length, 0) > 100)
-    reject("INVALID_CHANGE_FILE", "一份文件最多有 100 个操作。");
-  checkSources(db, file, file.groups);
-  const before: ChangeSet["before"] = {};
-  for (const group of file.groups) {
-    const resolved = dependencies(file, [group.id]);
-    const originalActions = resolved.flatMap((value) => value.actions);
-    const { log } = inspect(
-      db,
-      toEnvelope(
-        file,
-        {
-          clientId: file.id,
-          commandId: randomUUID(),
-          epoch: now.epoch,
-          baseRevision: now.revision,
-        },
-        originalActions,
-      ),
-    );
-    before[group.id] = [
-      ...logBefore(log),
-      ...captureStructure(db, originalActions),
-    ];
-  }
-  const retimes = file.groups
-    .flatMap((group) => group.actions)
-    .filter(
-      (action) =>
-        action.kind === "update" &&
-        ["plannedDate", "dueDate", "followupDate"].some(
-          (key) => key in action.fields,
-        ),
-    ).length;
-  const risky = (group: ChangeGroup) =>
-    riskyChange(group) ||
-    (retimes > 5 &&
-      group.actions.some(
-        (action) =>
-          action.kind === "update" &&
-          ["plannedDate", "dueDate", "followupDate"].some(
-            (key) => key in action.fields,
-          ),
-      ));
+  const before = inspectChangeFile(db, file);
+  const risky = riskyGroups(file, before);
   const selected = file.groups
-    .filter((group) => !dependencies(file, [group.id]).some(risky))
+    .filter(
+      (group) =>
+        !dependencies(file, [group.id]).some(({ id }) => risky.has(id)),
+    )
     .map((group) => group.id);
   const set: ChangeSet = {
     name,
@@ -255,6 +248,41 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
     writeChangeSet(db, set);
   });
   return set;
+}
+
+export function inspectChangeFile(db: DatabaseSync, file: ChangeFile) {
+  const now = head(db);
+  if (file.groups.reduce((sum, group) => sum + group.actions.length, 0) > 100)
+    reject("INVALID_CHANGE_FILE", "一份文件最多有 100 个操作。");
+  checkSources(db, file, file.groups);
+  const before: ChangeSet["before"] = {};
+  for (const group of file.groups) {
+    const resolved = dependencies(file, [group.id]);
+    const originalActions = resolved.flatMap((value) => value.actions);
+    try {
+      const { log } = inspect(
+        db,
+        toEnvelope(
+          file,
+          {
+            clientId: file.id,
+            commandId: randomUUID(),
+            epoch: now.epoch,
+            baseRevision: now.revision,
+          },
+          originalActions,
+        ),
+      );
+      before[group.id] = [
+        ...logBefore(log),
+        ...captureStructure(db, originalActions),
+      ];
+    } catch (error) {
+      if (error instanceof PlannerError) error.details.groupTitle = group.title;
+      throw error;
+    }
+  }
+  return before;
 }
 
 export function saveChangeDraft(db: DatabaseSync, id: string, input: unknown) {
@@ -301,6 +329,8 @@ function originalValue(action: AgentAction, key: ChangeEdit["key"]): EditValue {
   if (action.kind === "update" || action.kind === "recordUpdate")
     return plain(props(action.fields)[key]);
   if (action.kind === "recordCreate" && key === "links") return action.links;
+  if (action.kind === "recordCreate" && key === "remindOnHome")
+    return action.remindOnHome ?? false;
   if (action.kind === "repeat") return plain(props(action.rule)[key]);
   if (action.kind === "create" && key === "attention")
     return action.attention ?? (action.parentId ? "none" : "inbox");
@@ -431,7 +461,8 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
 }
 
 export function changeView(db: DatabaseSync, set: ChangeSet) {
-  const { before: _before, ...visible } = set;
+  const { before, ...visible } = set;
+  const risky = riskyGroups(set.file, before);
   const groups = set.file.groups.map((group) => {
     const members = group.actions.map((action, index) => {
       const current = entity(db, action);
@@ -493,7 +524,7 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
       reason: group.reason,
       dependsOn: group.dependsOn,
       required: dependencies(set.file, [group.id]).map((value) => value.id),
-      risky: riskyChange(group),
+      risky: risky.has(group.id),
       members,
       final,
       error,

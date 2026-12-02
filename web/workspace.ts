@@ -2,6 +2,10 @@ import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { useSyncExternalStore } from "react";
 import type { Envelope, Payload } from "../shared/commands.ts";
 import {
+  active,
+  byAttention,
+  bySibling,
+  dateFields,
   labels,
   uuid,
   type Bootstrap,
@@ -15,6 +19,11 @@ import {
   type WorkspaceSettings,
 } from "../shared/model.ts";
 import { post, request, RequestError } from "./api.ts";
+import {
+  insertionRank,
+  rankStep,
+  sortedTreeItems,
+} from "../shared/tree-order.ts";
 
 export interface Pending {
   id: string;
@@ -64,7 +73,16 @@ function optimistic(entries: Pending[], source: ReadonlyMap<string, Item>) {
     if (entry.issue) continue;
     const payload = entry.payload;
     for (const id of affected(payload)) syncing.add(id);
-    if (payload.kind === "create" && !items.has(payload.id)) {
+    if (payload.kind === "sortTree") {
+      for (const item of sortedTreeItems(
+        items.values(),
+        payload.parentId,
+        payload.rule,
+      )) {
+        items.set(item.id, item);
+        syncing.add(item.id);
+      }
+    } else if (payload.kind === "create" && !items.has(payload.id)) {
       const at = new Date(entry.queuedAt).toISOString();
       items.set(payload.id, {
         id: payload.id,
@@ -104,7 +122,30 @@ function optimistic(entries: Pending[], source: ReadonlyMap<string, Item>) {
           item.attention === "inbox"
             ? "none"
             : item.attention);
-        items.set(item.id, { ...item, parentId, attention });
+        const moved = { ...item, parentId, attention };
+        const order = payload.order;
+        if (order) {
+          const axis = order === "tree" ? "siblingRank" : "attentionRank";
+          const siblings = [...items.values()]
+            .filter((other) =>
+              order === "tree"
+                ? !other.deletedAt && other.parentId === parentId
+                : active(other) && other.attention === attention,
+            )
+            .sort(order === "tree" ? bySibling : byAttention);
+          if (payload.beforeId) {
+            const list = siblings.filter((other) => other.id !== item.id);
+            const index = list.findIndex(
+              (other) => other.id === payload.beforeId,
+            );
+            if (index >= 0)
+              moved[axis] = insertionRank(list, axis, index, (other) => {
+                items.set(other.id, other);
+                syncing.add(other.id);
+              });
+          } else moved[axis] = (siblings.at(-1)?.[axis] ?? 0) + rankStep;
+        }
+        items.set(item.id, moved);
       }
       if (payload.kind === "wait" || payload.kind === "resume") {
         items.set(item.id, {
@@ -546,11 +587,17 @@ class Workspace {
     if (result.revision >= this.current.revision)
       this.apply(result.patch, result);
     else this.publish();
+    const dateChange =
+      payload.kind === "update" &&
+      dateFields.some((field) => field in payload.fields);
     if (
-      payload.kind !== "update" &&
+      (payload.kind !== "update" || dateChange) &&
       !(payload.kind === "settings" && payload.initialize)
     ) {
-      this.feedback(result.message, !!result.undoId && payload.kind !== "undo");
+      this.feedback(
+        dateChange && result.undoId ? "已调整日期" : result.message,
+        !!result.undoId && payload.kind !== "undo",
+      );
     }
   }
 

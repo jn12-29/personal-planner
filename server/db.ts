@@ -17,6 +17,7 @@ const migrations = [
   new URL("./migrations/001-initial.sql", import.meta.url),
   new URL("./migrations/002-records.sql", import.meta.url),
   new URL("./migrations/003-change-sets.sql", import.meta.url),
+  new URL("./migrations/004-home-reminders.sql", import.meta.url),
 ];
 export const schemaVersion = migrations.length;
 export const timeout = 5_000;

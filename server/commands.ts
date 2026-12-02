@@ -18,7 +18,7 @@ import {
 } from "../shared/model.ts";
 import { getItem, getSeries, head, settings, transaction } from "./db.ts";
 import { PlannerError, conflict, reject } from "./errors.ts";
-import { applyItem } from "./item-commands.ts";
+import { applyItem, sortTree } from "./item-commands.ts";
 import { Mutation, type MutationLog } from "./mutation.ts";
 import {
   applyRecord,
@@ -264,6 +264,8 @@ function apply(
     return "已应用 Agent 变更";
   }
   if (payload.kind === "bulk") return bulk(m, payload);
+  if (payload.kind === "sortTree")
+    return sortTree(m, payload.parentId, payload.rule);
   if (payload.kind === "recordOrganize") {
     const record = getRecord(m.db, payload.id);
     if (!record || record.deletedAt) reject("NOT_FOUND", "无法整理这条记录。");

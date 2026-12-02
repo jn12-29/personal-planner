@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { agentActionSchema, idSchema } from "./commands.ts";
-import { recordLinkSchema, recordSourceSchema } from "./records.ts";
+import {
+  recordEditable,
+  recordLinkSchema,
+  recordSourceSchema,
+} from "./records.ts";
 import type { CommandError, CommandResult } from "./model.ts";
 
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -57,6 +61,7 @@ export const editKeys = [
   "body",
   "occurredOn",
   "triaged",
+  "remindOnHome",
   "role",
   "itemId",
   "links",
@@ -198,11 +203,9 @@ export const editableKeys = (action: AgentAction): readonly EditKey[] => {
     case "move":
       return ["parentId", "attention", "beforeId", "order"];
     case "recordCreate":
-      return ["body", "occurredOn", "triaged", "links"];
+      return [...recordEditable, "links"];
     case "recordUpdate":
-      return ["body", "occurredOn", "triaged"].filter(
-        (key) => key in action.fields,
-      ) as EditKey[];
+      return recordEditable.filter((key) => key in action.fields);
     case "recordLink":
       return ["itemId", "role"];
     case "repeat":

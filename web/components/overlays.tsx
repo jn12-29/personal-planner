@@ -692,6 +692,8 @@ export function SyncPanel({
   );
 }
 
+const feedbackDuration = 4000;
+
 export function Feedback({
   value,
   onUndo,
@@ -702,15 +704,13 @@ export function Feedback({
   const [paused, setPaused] = useState(false);
   useEffect(() => {
     if (paused || value.error) return;
-    const timer = window.setTimeout(() => workspace.dismiss(), 6000);
+    const timer = window.setTimeout(() => workspace.dismiss(), feedbackDuration);
     return () => clearTimeout(timer);
   }, [value.id, paused, value.error]);
   return (
     <div
       className="feedback"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
+      onFocus={(event) => setPaused(event.target.matches(":focus-visible"))}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget))
           setPaused(false);
@@ -730,6 +730,13 @@ export function Feedback({
       >
         关闭
       </button>
+      {!paused && !value.error && (
+        <span
+          className="feedback-countdown"
+          style={{ animationDuration: feedbackDuration + "ms" }}
+          aria-hidden="true"
+        />
+      )}
     </div>
   );
 }

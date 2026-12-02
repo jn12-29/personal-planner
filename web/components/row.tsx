@@ -3,7 +3,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type DragEvent,
   type ReactNode,
 } from "react";
 import {
@@ -15,8 +14,8 @@ import {
   ChevronRight,
   Clock3,
   Flag,
-  GripVertical,
   MoreHorizontal,
+  Move,
   PanelRight,
   Undo2,
 } from "lucide-react";
@@ -49,12 +48,6 @@ export interface RowActions {
   select: (item: Item, modifiers?: { shiftKey: boolean }) => void;
   order: (item: Item, axis: Order, offset: -1 | 1) => void;
   indent: (item: Item, out: boolean) => void;
-  drop: (
-    id: string,
-    target: Item,
-    axis: Order,
-    position: "before" | "into" | "after",
-  ) => void;
 }
 
 const dateIcons = {
@@ -62,8 +55,6 @@ const dateIcons = {
   dueDate: Flag,
   followupDate: Clock3,
 };
-export const taskDragType = "application/x-personal-planner-item";
-export const dateDragType = "application/x-personal-planner-date";
 export function visibleRows(scope: ParentNode = document) {
   return Array.from(scope.querySelectorAll<HTMLElement>("[data-row]")).filter(
     (row) => row.getClientRects().length > 0,
@@ -88,18 +79,8 @@ export function DateBadge({
     <button
       type="button"
       className={"date-badge " + (field === "dueDate" ? "due" : "")}
-      draggable={drag}
-      onDragStart={
-        drag
-          ? (event) => {
-              event.dataTransfer.setData(
-                dateDragType,
-                JSON.stringify({ id: item.id, field }),
-              );
-              event.dataTransfer.effectAllowed = "move";
-            }
-          : undefined
-      }
+      data-drag-date={drag ? item.id : undefined}
+      data-drag-fields={drag ? field : undefined}
       onClick={() => actions.editDate(item, field)}
       title={labels.date[field]}
     >
@@ -124,6 +105,8 @@ export function Row({
   selecting,
   selected,
   syncing,
+  orderable = true,
+  dropDate,
   eventFields,
   batchSize,
 }: {
@@ -141,6 +124,8 @@ export function Row({
   selecting?: boolean;
   selected?: boolean;
   syncing?: boolean;
+  orderable?: boolean;
+  dropDate?: string;
   eventFields?: DateField[];
   batchSize?: number;
 }) {
@@ -149,8 +134,6 @@ export function Row({
   const title = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [drop, setDrop] = useState<"before" | "into" | "after" | null>(null);
-  const hover = useRef<number | undefined>(undefined);
   const ended = !active(item);
   const count = Math.max(children?.length ?? 0, progress?.total ?? 0);
   const finished = Math.max(
@@ -165,12 +148,6 @@ export function Row({
       : ended
         ? actions.finish(item, "restore")
         : actions.finish(item, "complete");
-  const clearDrag = () => {
-    clearTimeout(hover.current);
-    hover.current = undefined;
-    setDrop(null);
-  };
-  useEffect(() => () => clearTimeout(hover.current), []);
   useEffect(() => {
     if (!menuOpen) return;
     const outside = (event: PointerEvent) => {
@@ -196,16 +173,6 @@ export function Row({
       </button>
     );
   }
-  function position(event: DragEvent): "before" | "into" | "after" {
-    const box = row.current!.getBoundingClientRect();
-    const y = (event.clientY - box.top) / box.height;
-    return axis === "tree" && y > 0.28 && y < 0.72
-      ? "into"
-      : y < 0.5
-        ? "before"
-        : "after";
-  }
-
   const dates =
     eventFields ??
     (ended
@@ -213,13 +180,15 @@ export function Row({
       : (["plannedDate", "dueDate", "followupDate"] as const).filter(
           (field) => field !== "followupDate" || item.lifecycle === "waiting",
         ));
-  const moveAllowed = !ended && (context === "tree" || context === "list");
+  const moveAllowed =
+    orderable && !ended && (context === "tree" || context === "list");
 
   return (
     <div
       ref={row}
       data-row={item.id}
-      data-drop={drop ?? undefined}
+      data-drop-order={moveAllowed ? axis : undefined}
+      data-drop-date={dropDate}
       tabIndex={0}
       className={[
         "row",
@@ -251,45 +220,6 @@ export function Row({
           ]?.focus();
         }
       }}
-      onDragOver={
-        moveAllowed
-          ? (event) => {
-              if (!event.dataTransfer.types.includes(taskDragType)) return;
-              event.preventDefault();
-              const next = position(event);
-              setDrop(next);
-              if (
-                next === "into" &&
-                hasChildren &&
-                !expanded &&
-                expand &&
-                !hover.current
-              ) {
-                hover.current = window.setTimeout(expand, 450);
-              } else if (next !== "into") {
-                clearTimeout(hover.current);
-                hover.current = undefined;
-              }
-            }
-          : undefined
-      }
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-          clearDrag();
-      }}
-      onDrop={
-        moveAllowed
-          ? (event) => {
-              if (!event.dataTransfer.types.includes(taskDragType)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              const id = event.dataTransfer.getData(taskDragType);
-              const target = position(event);
-              clearDrag();
-              if (id !== item.id) actions.drop(id, item, axis, target);
-            }
-          : undefined
-      }
     >
       {context === "tree" &&
         (expand ? (
@@ -429,16 +359,11 @@ export function Row({
         {moveAllowed && (
           <span
             className="icon-button drag-handle"
-            draggable
-            title="拖动排序"
-            onDragStart={(event) => {
-              event.dataTransfer.setData(taskDragType, item.id);
-              event.dataTransfer.effectAllowed = "move";
-            }}
-            onDragEnd={clearDrag}
+            data-drag-item={item.id}
+            title="按住拖动事项"
             aria-hidden
           >
-            <GripVertical />
+            <Move />
           </span>
         )}
         <button

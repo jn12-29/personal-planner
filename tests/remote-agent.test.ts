@@ -77,6 +77,10 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.equal(doctor.serverVersion, packageInfo.version);
     const describe = await cli("describe", "--json");
     assert.equal(describe.writes.apply.path, "/api/agent/v1/apply");
+    assert.equal(
+      describe.prepares.changes.path,
+      "/api/agent/v1/changes/prepare",
+    );
     const alpha = await cli(
       "item",
       "add",
@@ -143,7 +147,11 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.deepEqual(await cli("apply", "--file", planFile), submitted);
     const undone = await cli("undo", submitted.undoId);
     assert.equal(undone.patch.items[0].lifecycle, "open");
-    const captured = await cli("capture", "待整理的实验现象。");
+    const captured = await cli(
+      "capture",
+      "待整理的实验现象。",
+      "--remind-on-home",
+    );
     const recordId = captured.patch.records[0].id;
     assert.equal(
       (await cli("record", "show", recordId)).body,
@@ -153,35 +161,53 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       (await cli("workspace", "inbox")).records.rows[0].id,
       recordId,
     );
+    assert.equal(
+      (await cli("record", "list", "--scope", "home")).rows[0].id,
+      recordId,
+    );
     const memory = await fetch(origin + "/api/agent/v1/memory.md");
     assert.match(memory.headers.get("content-type") ?? "", /^text\/markdown/);
     assert.equal(memory.headers.get("cache-control"), "no-store");
-    assert.ok((await memory.text()).includes(recordId));
-    assert.ok(
-      (await run(executable, ["memory"], cliOptions)).stdout.includes(recordId),
-    );
+    const summary = await memory.text();
+    const cliSummary = (await run(executable, ["memory"], cliOptions)).stdout;
+    for (const text of [summary, cliSummary]) {
+      assert.match(text, /待整理的实验现象/);
+      assert.ok(!text.includes(recordId));
+    }
     const before = await cli("workspace", "active", "--limit", "1");
-    const file = {
-      format: "personal-planner.changes",
-      version: 1,
-      id: randomUUID(),
-      epoch: before.epoch,
-      baseRevision: before.revision,
+    const intent = {
       title: "Draft from an independent machine",
-      groups: [
+      actions: [
         {
-          id: randomUUID(),
-          title: "Add follow-up",
-          actions: [
-            { kind: "create", id: randomUUID(), title: "Follow-up suggestion" },
-          ],
+          kind: "create",
+          title: "Follow-up suggestion",
+          parent: "实测中文 + Quotes",
         },
       ],
     };
-    const draftFile = join(storage.directory, "change.json");
-    await writeFile(draftFile, JSON.stringify(file));
-    const staged = await cli("changes", "load", draftFile);
+    await writeFile(
+      join(storage.directory, "intent.json"),
+      JSON.stringify(intent),
+    );
+    await writeFile(
+      join(storage.directory, "context.json"),
+      JSON.stringify(before),
+    );
+    await assert.rejects(
+      run(executable, ["changes", "prepare", "intent.json"], cliOptions),
+      { code: 2 },
+    );
+    const staged = await cli(
+      "changes",
+      "load",
+      "intent.json",
+      "--context",
+      "context.json",
+    );
+    const file = staged.file;
+    assert.equal(file.groups[0].actions[0].parentId, item.id);
     assert.equal(staged.state, "open");
+    assert.equal(staged.url, "/?changes=" + file.id);
     assert.equal(
       (await cli("workspace", "active", "--limit", "1")).revision,
       before.revision,

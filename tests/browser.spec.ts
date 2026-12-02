@@ -14,7 +14,7 @@ import { serve } from "../server/http.js";
 import { openDatabase } from "../server/db.ts";
 import { agentRequest, freePort, temporary } from "./helpers.ts";
 import { seed } from "./fixture.ts";
-import { addDays } from "../shared/dates.ts";
+import { addDays, addMonths, todayIn } from "../shared/dates.ts";
 
 const test = base.extend<{
   host: { origin: string; dataDir: string };
@@ -82,6 +82,74 @@ const nav = (page: Page, name: string) =>
     .getByRole("navigation")
     .getByRole("button", { name, exact: true })
     .filter({ visible: true });
+async function dragPointer(
+  page: Page,
+  from: Locator,
+  to: Locator,
+  touch: boolean,
+  targetY?: number,
+) {
+  await from.scrollIntoViewIfNeeded();
+  await from.evaluate((element) =>
+    element.scrollIntoView({ block: "center", inline: "center" }),
+  );
+  const source = (await from.boundingBox())!;
+  const start = {
+    x: source.x + source.width / 2,
+    y: source.y + source.height / 2,
+  };
+  const touchPointer = (type: string, point: typeof start) =>
+    page.evaluate(
+      ({ type, point }) => {
+        const receiver =
+          type === "pointerdown"
+            ? document.elementFromPoint(point.x, point.y)!
+            : window;
+        receiver.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 21,
+            pointerType: "touch",
+            isPrimary: true,
+            button: 0,
+            clientX: point.x,
+            clientY: point.y,
+          }),
+        );
+      },
+      { type, point },
+    );
+  if (touch) await touchPointer("pointerdown", start);
+  else {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+  }
+  const move = (point: typeof start) =>
+    touch
+      ? touchPointer("pointermove", point)
+      : page.mouse.move(point.x, point.y, { steps: 6 });
+  await move({ ...start, x: start.x - 8 });
+  const destination = async () => {
+    const box = (await to.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + (targetY ?? box.height / 2) };
+  };
+  const initial = await destination();
+  const height = page.viewportSize()!.height;
+  if (initial.y < 60 || initial.y > height - 60) {
+    await move({ x: initial.x, y: initial.y < 60 ? 22 : height - 22 });
+    await expect
+      .poll(async () => {
+        const { y } = await destination();
+        return y >= 60 && y <= height - 60;
+      })
+      .toBe(true);
+  }
+  const end = await destination();
+  await move(end);
+  if (touch) await touchPointer("pointerup", end);
+  else await page.mouse.up();
+}
 async function capture(page: Page, title: string, name = "快速记录") {
   const input = page.getByRole("textbox", { name, exact: true });
   await input.fill(title);
@@ -92,14 +160,14 @@ async function capture(page: Page, title: string, name = "快速记录") {
       .click();
   else await input.press("Enter");
 }
-async function detail(page: Page, title: string) {
-  const direct = row(page, title).getByRole("button", {
+async function detail(page: Page, title: string, itemRow = row(page, title)) {
+  const direct = itemRow.getByRole("button", {
     name: "查看 " + title + " 详情",
   });
   if (await direct.isVisible()) await direct.click();
   else {
-    await row(page, title).locator("summary").first().click();
-    await row(page, title)
+    await itemRow.locator("summary").first().click();
+    await itemRow
       .getByRole("button", { name: "查看详情", exact: true })
       .click();
   }
@@ -268,6 +336,29 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   expect(errors).toEqual([]);
 });
 
+test("A05 — success feedback expires under the pointer and keyboard undo remains available", async ({
+  page,
+  host,
+  isMobile,
+}) => {
+  await ready(page, host.origin);
+  await capture(page, "检查自动关闭提示");
+  const feedback = page.locator(".feedback");
+  await expect(feedback.getByRole("status")).toBeVisible();
+  await expect(feedback.getByRole("button", { name: "撤销" })).toBeVisible();
+  if (!isMobile) await feedback.hover();
+  await expect(feedback).toHaveCount(0, { timeout: 5_000 });
+  await page.getByRole("textbox", { name: "快速记录" }).blur();
+  await page.keyboard.press("Control+z");
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/bootstrap"))
+        .json()
+        .then((value) => value.items.length),
+    )
+    .toBe(0);
+});
+
 test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", async ({
   page,
   host,
@@ -321,7 +412,7 @@ test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", a
   await expect(
     page.getByRole("button", { name: "月览", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await detail(page, "分解工作");
+  await detail(page, "分解工作", row(page, "分解工作").first());
   await page.getByRole("button", { name: "解除等待", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "设为等待", exact: true }),
@@ -530,44 +621,39 @@ test("A07 A09 — cross-group drag and explicit selection, ordering and membersh
     ["Second capture", "inbox"],
   ]);
   await ready(page, host.origin);
-  await expect(row(page, "Review proposal")).toBeVisible();
-  if (testInfo.project.name === "chromium") {
-    await row(page, "Review proposal")
-      .locator(".drag-handle")
-      .dragTo(row(page, "Call the repair shop"), {
-        targetPosition: { x: 24, y: 8 },
-      });
-    await expect
-      .poll(async () =>
-        (await page.request.get(host.origin + "/api/items/" + first))
-          .json()
-          .then((v) => v.item.attention),
-      )
-      .toBe("next");
-  } else {
-    await row(page, "Review proposal").locator("summary").first().click();
-    await row(page, "Review proposal")
-      .getByText("安排到", { exact: true })
-      .click();
-    await row(page, "Review proposal")
-      .getByRole("button", { name: "接下来", exact: true })
-      .click();
-    await expect
-      .poll(async () =>
-        (await page.request.get(host.origin + "/api/items/" + first))
-          .json()
-          .then((v) => v.item.attention),
-      )
-      .toBe("next");
-  }
-  await nav(page, "随想记").click();
-  await row(page, "First capture").locator("summary").first().click();
-  await row(page, "First capture")
-    .getByRole("button", { name: "选择", exact: true })
-    .click();
-  await row(page, "Second capture")
-    .getByRole("button", { name: "选择 Second capture", exact: true })
-    .click();
+  const touch = testInfo.project.name === "webkit-mobile";
+  const activate = (control: Locator) =>
+    touch ? control.tap() : control.click();
+  await dragPointer(
+    page,
+    row(page, "Review proposal").locator(".drag-handle"),
+    row(page, "Call the repair shop"),
+    touch,
+    8,
+  );
+  await expect
+    .poll(async () =>
+      (await page.request.get(host.origin + "/api/items/" + first))
+        .json()
+        .then((v) => v.item.attention),
+    )
+    .toBe("next");
+  await activate(nav(page, "随想记"));
+  await activate(row(page, "First capture").locator("summary").first());
+  await activate(
+    row(page, "First capture").getByRole("button", {
+      name: "选择",
+      exact: true,
+    }),
+  );
+  const second = row(page, "Second capture").getByRole("button", {
+    name: "选择 Second capture",
+    exact: true,
+  });
+  await second.evaluate((element) =>
+    element.scrollIntoView({ block: "center" }),
+  );
+  await activate(second);
   await expect(page.getByText("已选 2 项", { exact: true })).toBeVisible();
   await page.getByLabel("批量安排").selectOption("later");
   await expect(page.getByText("暂无待整理事项。新想法随时记。")).toBeVisible();
@@ -844,6 +930,124 @@ test.describe("large fixture", () => {
   });
 });
 
+test("A08 — sort all items, manually reorder, and reload", async ({
+  page,
+  host,
+}, testInfo) => {
+  await initializeItems(page, host.origin, [
+    ["项目 10", "now"],
+    ["项目 2", "none"],
+    ["项目 30", "next"],
+  ]);
+  await page.goto(host.origin + "/?view=tree");
+  const titles = page.locator(".page [data-row] .row-title");
+  await expect(titles).toHaveText(["项目 10", "项目 2", "项目 30"]);
+  const touch = testInfo.project.name === "webkit-mobile";
+  const activate = (control: Locator) =>
+    touch ? control.tap() : control.click();
+  await activate(page.locator(".tree-sort > summary"));
+  await expect(page.getByRole("button", { name: /按计划时间/ })).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("tree-sort-menu.png"),
+    animations: "disabled",
+  });
+  await activate(page.getByRole("button", { name: /按名称/ }));
+  await expect(titles).toHaveText(["项目 2", "项目 10", "项目 30"]);
+  await expect(page.getByText("已按名称排序", { exact: true })).toBeVisible();
+  await dragPointer(
+    page,
+    row(page, "项目 10").locator(".drag-handle"),
+    row(page, "项目 2"),
+    touch,
+    6,
+  );
+  await expect(titles).toHaveText(["项目 10", "项目 2", "项目 30"]);
+  await expect(page.getByText("已调整位置", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(titles).toHaveText(["项目 10", "项目 2", "项目 30"]);
+});
+
+test("A07 A12 — drag across planning groups and onto dates", async ({
+  page,
+  host,
+}, testInfo) => {
+  const [id, anchor] = await initializeItems(page, host.origin, [
+    ["准备演示", "now"],
+    ["清点事项", "next"],
+  ]);
+  const story = async () =>
+    (await page.request.get(host.origin + "/api/bootstrap")).json();
+  const snapshot = await story();
+  const today = todayIn("Asia/Shanghai");
+  const dateSetup = await page.request.post(host.origin + "/api/commands", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: snapshot.epoch,
+      baseRevision: snapshot.revision,
+      payload: {
+        kind: "update",
+        id,
+        fields: { plannedDate: today, dueDate: today },
+        base: { plannedDate: null, dueDate: null },
+      },
+    },
+  });
+  expect(dateSetup.ok()).toBeTruthy();
+  await ready(page, host.origin);
+  const touch = testInfo.project.name === "webkit-mobile";
+  await dragPointer(
+    page,
+    row(page, "准备演示").locator(".drag-handle"),
+    row(page, "清点事项"),
+    touch,
+    6,
+  );
+  const load = async (itemId = id) =>
+    (await page.request.get(host.origin + "/api/items/" + itemId))
+      .json()
+      .then(({ item }) => item);
+  await expect.poll(async () => (await load()).attention).toBe("next");
+  expect((await load()).attentionRank).toBeLessThan(
+    (await load(anchor)).attentionRank,
+  );
+
+  await page.goto(host.origin + "/?view=schedule");
+  const tomorrow = addDays(today, 1);
+  const planDay = addDays(today, 2);
+  const timeline = touch ? ".timeline-list" : ".timeline-grid thead";
+  await dragPointer(
+    page,
+    page.locator(".timeline-marker .dueDate[data-drag-date]"),
+    page.locator(`${timeline} [data-drop-date="${tomorrow}"]`),
+    touch,
+  );
+  await expect.poll(async () => (await load()).dueDate).toBe(tomorrow);
+  expect((await load()).plannedDate).toBe(today);
+
+  const month = page.getByRole("button", { name: "月览", exact: true });
+  await (touch ? month.tap() : month.click());
+  await dragPointer(
+    page,
+    row(page, "准备演示").locator('[data-drag-fields="plannedDate"]').first(),
+    page.locator(`[data-calendar-date="${planDay}"]`),
+    touch,
+  );
+  await expect.poll(async () => (await load()).plannedDate).toBe(planDay);
+  expect((await load()).dueDate).toBe(tomorrow);
+
+  const list = page.getByRole("button", { name: "列表", exact: true });
+  await (touch ? list.tap() : list.click());
+  await dragPointer(
+    page,
+    row(page, "准备演示").locator('[data-drag-fields="dueDate"]'),
+    page.locator(`section[data-drop-date="${planDay}"]`),
+    touch,
+  );
+  await expect.poll(async () => (await load()).dueDate).toBe(planDay);
+});
+
 test("A07 A08 A12 — tree drop and focus, independent membership, merged calendar dates", async ({
   page,
   host,
@@ -853,22 +1057,17 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
     ["Calendar task", "now"],
   ]);
   await ready(page, host.origin);
-  await nav(page, "全部事项").click();
+  const touch = testInfo.project.name === "webkit-mobile";
+  const activate = (control: Locator) =>
+    touch ? control.tap() : control.click();
+  await activate(nav(page, "全部事项"));
   await expect(row(page, "Project A")).toBeVisible();
-  if (testInfo.project.name === "chromium") {
-    await row(page, "Calendar task")
-      .locator(".drag-handle")
-      .dragTo(row(page, "Project A"), { targetPosition: { x: 60, y: 24 } });
-  } else {
-    await row(page, "Calendar task").locator("summary").first().click();
-    await row(page, "Calendar task")
-      .getByRole("button", { name: "移动到…", exact: true })
-      .click();
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Project A", exact: true })
-      .click();
-  }
+  await dragPointer(
+    page,
+    row(page, "Calendar task").locator(".drag-handle"),
+    row(page, "Project A"),
+    touch,
+  );
   const boot = () =>
     page.request
       .get(host.origin + "/api/bootstrap")
@@ -879,9 +1078,9 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
       .then((response) => response.json());
   await expect.poll(async () => (await load()).item.parentId).toBe(parent);
   expect((await load()).item.attention).toBe("now");
-  await row(page, "Project A")
-    .getByRole("button", { name: /查看子事项/ })
-    .click();
+  await activate(
+    row(page, "Project A").getByRole("button", { name: /查看子事项/ }),
+  );
   await expect(
     page.getByRole("heading", { name: "Project A", exact: true }),
   ).toBeVisible();
@@ -914,8 +1113,8 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
   expect(updated.ok()).toBeTruthy();
   // Switching focus causes the normal visibility-triggered change poll.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await nav(page, "日程").click();
-  await page.getByRole("button", { name: "列表", exact: true }).click();
+  await activate(nav(page, "日程"));
+  await activate(page.getByRole("button", { name: "列表", exact: true }));
   await expect(row(page, "Calendar task")).toHaveCount(1);
   await expect(
     row(page, "Calendar task").getByRole("button", { name: "今天计划" }),
@@ -923,10 +1122,12 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
   await expect(
     row(page, "Calendar task").getByRole("button", { name: "今天截止" }),
   ).toBeVisible();
-  await row(page, "Calendar task")
-    .getByRole("button", { name: "今天计划" })
-    .click();
-  await page.getByRole("dialog").getByRole("button", { name: "清除" }).click();
+  await activate(
+    row(page, "Calendar task").getByRole("button", { name: "今天计划" }),
+  );
+  await activate(
+    page.getByRole("dialog").getByRole("button", { name: "清除" }),
+  );
   await expect.poll(async () => (await load()).item.plannedDate).toBeNull();
   expect((await load()).item.dueDate).toBe(today);
 });
@@ -1044,6 +1245,146 @@ test("T01 T03 T06 T11 — capture a record offline, reload, organize and find th
     .fill("result=42");
   await page.getByRole("button", { name: /实验原文 \+ 50%/ }).click();
   await expect(drawer.getByText("result=42")).toBeVisible();
+});
+
+test("A03 — record reminders can be opted into and cleared from home", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  const input = page.getByRole("textbox", { name: "快速记录" });
+  const reminders = page.getByRole("region", { name: "随想提醒" });
+  const drawer = page.getByRole("complementary", { name: "记录详情" });
+  const toggle = drawer.getByRole("checkbox", { name: "在首页提醒" });
+  const saved = async () =>
+    (await page.request.get(host.origin + "/api/records?scope=home")).json();
+
+  await input.fill("开启提醒的记录");
+  await page.getByRole("checkbox", { name: "在首页提醒" }).check();
+  await page.getByRole("button", { name: "仅记录" }).click();
+  const reminder = reminders.getByRole("button", { name: /开启提醒的记录/ });
+  await expect(reminder).toBeVisible();
+  await expect.poll(async () => (await saved()).total).toBe(1);
+  expect((await saved()).rows[0].triaged).toBe(true);
+  await input.fill("普通的随想记录");
+  await expect(
+    page.getByRole("checkbox", { name: "在首页提醒" }),
+  ).not.toBeChecked();
+  await input.press("Enter");
+  await nav(page, "随想记").click();
+  const ordinary = page
+    .getByRole("region", { name: "待整理记录" })
+    .getByRole("button", { name: /普通的随想记录/ });
+  await ordinary.click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect.poll(async () => (await saved()).total).toBe(2);
+  await drawer.getByRole("button", { name: "关闭记录" }).click();
+  await expect(ordinary).toContainText("首页提醒");
+  await nav(page, "规划").click();
+  await expect(
+    reminders.getByRole("button", { name: /普通的随想记录/ }),
+  ).toBeVisible();
+  await reminder.click();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect.poll(async () => (await saved()).total).toBe(1);
+  await drawer.getByRole("button", { name: "关闭记录" }).click();
+  await page.reload();
+  await expect(
+    reminders.getByRole("button", { name: /普通的随想记录/ }),
+  ).toBeVisible();
+  await expect(reminder).toHaveCount(0);
+});
+
+test("A12 — month agenda follows the visible month and date edits", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  const start = todayIn("Asia/Shanghai").slice(0, 7) + "-01";
+  const day = addDays(start, 4);
+  const later = addDays(start, 14);
+  const next = addMonths(day, 1);
+  const snapshot = await (
+    await page.request.get(host.origin + "/api/bootstrap")
+  ).json();
+  const response = await page.request.post(
+    host.origin + "/api/agent/v1/apply",
+    {
+      headers: { Origin: host.origin },
+      data: {
+        clientId: randomUUID(),
+        commandId: randomUUID(),
+        epoch: snapshot.epoch,
+        baseRevision: snapshot.revision,
+        payload: {
+          kind: "agentBatch",
+          summary: "Prepare month agenda fixtures",
+          actions: [
+            ["月初计划", day, day],
+            ["月中计划", later, null],
+            ["下月计划", next, null],
+          ].flatMap(([title, plannedDate, dueDate]) => {
+            const id = randomUUID();
+            return [
+              { kind: "create", id, title },
+              {
+                kind: "update",
+                id,
+                fields: { plannedDate, dueDate },
+                base: { plannedDate: null, dueDate: null },
+              },
+            ];
+          }),
+        },
+      },
+    },
+  );
+  expect(response.ok(), await response.text()).toBeTruthy();
+  await page.reload();
+  await nav(page, "日程").click();
+  await page.getByRole("button", { name: "月览", exact: true }).click();
+  await page.locator(`[data-calendar-date="${day}"]`).click();
+  const agenda = page.locator(".month-agenda");
+  const dates = () =>
+    agenda
+      .locator("time")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("datetime")),
+      );
+  await expect(
+    agenda.getByRole("button", { name: "月初计划", exact: true }),
+  ).toBeVisible();
+  await expect(row(page, "月初计划")).toHaveCount(2);
+  await expect(row(page, "月中计划")).toHaveCount(1);
+  await expect(row(page, "下月计划")).toHaveCount(0);
+  expect(await dates()).toEqual([day, later]);
+  await page.locator(`[data-calendar-date="${later}"]`).click();
+  await expect(row(page, "月初计划")).toHaveCount(1);
+  await expect(row(page, "月中计划")).toHaveCount(2);
+  expect(await dates()).toEqual([day, later]);
+
+  await page.getByRole("button", { name: "下一段日期" }).click();
+  await expect(
+    agenda.getByRole("button", { name: "下月计划", exact: true }),
+  ).toBeVisible();
+  expect(await dates()).toEqual([next]);
+  await agenda
+    .locator("[data-row]")
+    .getByRole("button", { name: "计划 " + next })
+    .click();
+  const editor = page.getByRole("dialog", { name: "调整日期" });
+  await editor.getByLabel("计划日", { exact: true }).fill(later);
+  await editor.getByLabel("计划日", { exact: true }).press("Enter");
+  await expect(agenda.getByText("这个月没有已安排事项。")).toBeVisible();
+  await page.getByRole("button", { name: "上一段日期" }).click();
+  await expect(
+    agenda.getByRole("button", { name: "下月计划", exact: true }),
+  ).toBeVisible();
+  expect(await dates()).toEqual([day, later]);
 });
 
 test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and undoes it", async ({

@@ -2,6 +2,7 @@ import express from "express";
 import type { DatabaseSync } from "node:sqlite";
 import { idSchema } from "../shared/commands.ts";
 import type { SearchScope } from "../shared/model.ts";
+import { recordScopeSchema } from "../shared/records.ts";
 import { validDate } from "../shared/dates.ts";
 import { agentActivity } from "./agent-activity.ts";
 import { PlannerError, reject } from "./errors.ts";
@@ -76,13 +77,9 @@ export function plannerReads(db: DatabaseSync) {
     });
   });
   router.get("/records", (req, res) => {
-    const scope = req.query.scope ?? "active";
+    const scope = recordScopeSchema.safeParse(req.query.scope ?? "active");
     const query = req.query.q ?? "";
-    if (
-      (scope !== "active" && scope !== "inbox" && scope !== "trash") ||
-      typeof query !== "string" ||
-      query.length > 512
-    )
+    if (!scope.success || typeof query !== "string" || query.length > 512)
       reject("BAD_QUERY", "记录查询参数无效。");
     const itemId = idSchema.optional().safeParse(req.query.item);
     const limit = integer(req.query.limit, 30);
@@ -91,7 +88,7 @@ export function plannerReads(db: DatabaseSync) {
     res.json(
       recordPage(db, {
         bodyLimit: 1200,
-        scope,
+        scope: scope.data,
         query: query.trim(),
         itemId: itemId.data,
         ...dateRange(req.query),

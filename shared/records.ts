@@ -24,12 +24,14 @@ const fields = z.strictObject({
   body: recordText.optional(),
   occurredOn: day.nullable().optional(),
   triaged: z.boolean().optional(),
+  remindOnHome: z.boolean().optional(),
 });
 export const recordSchema = z.strictObject({
   id,
   body: recordText,
   occurredOn: day.nullable(),
   triaged: z.boolean(),
+  remindOnHome: z.boolean().default(false),
   source: z.enum(["user", "agent"]),
   refs: z.array(recordSourceSchema).max(100),
   reviewPeriod: period.nullable(),
@@ -48,6 +50,7 @@ export const reversibleRecordCommands = [
     body: recordText,
     occurredOn: day.nullable().default(null),
     triaged: z.boolean().default(false),
+    remindOnHome: z.boolean().optional(),
     links: z.array(recordLinkSchema).max(100).default([]),
     refs: z.array(recordSourceSchema).max(100).default([]),
     reviewPeriod: period.nullable().default(null),
@@ -68,4 +71,12 @@ export const recordCommandSchema = z.union([
 ]);
 export type RecordCommand = z.output<typeof recordCommandSchema>;
 
-export const recordEditable = ["body", "occurredOn", "triaged"] as const;
+export const recordEditable = [
+  "body",
+  "occurredOn",
+  "triaged",
+  "remindOnHome",
+] as const;
+export const recordScopes = ["active", "inbox", "home", "trash"] as const;
+export const recordScopeSchema = z.enum(recordScopes);
+export type RecordScope = z.output<typeof recordScopeSchema>;

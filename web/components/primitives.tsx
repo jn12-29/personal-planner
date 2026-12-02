@@ -110,6 +110,7 @@ export function Capture({
   onAdded?: () => void;
 }) {
   const [value, setValue] = useState("");
+  const [remindOnHome, setRemindOnHome] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -151,6 +152,7 @@ export function Capture({
             id: uuid(),
             body: value,
             triaged: !!recordFor || kind === "kept",
+            remindOnHome,
             links: recordFor ? [{ itemId: recordFor, role: "related" }] : [],
           },
     );
@@ -160,6 +162,7 @@ export function Capture({
       return;
     }
     setValue((current) => (current === value ? "" : current));
+    setRemindOnHome(false);
     setError("");
     onAdded?.();
     if (global) input.current?.focus({ preventScroll: true });
@@ -221,24 +224,37 @@ export function Capture({
           <span>{global || recordFor ? "记录" : "添加"}</span>
         </button>
       </form>
-      {global && value.trim() && (
+      {(global || recordFor) && value.trim() && (
         <div className="capture-alternatives">
-          <button
-            type="button"
-            className="text-button"
-            disabled={running}
-            onClick={(event) => void submit(event, "item")}
-          >
-            新建事项
-          </button>
-          <button
-            type="button"
-            className="text-button"
-            disabled={running}
-            onClick={(event) => void submit(event, "kept")}
-          >
-            仅记录
-          </button>
+          {global && (
+            <>
+              <button
+                type="button"
+                className="text-button"
+                disabled={running}
+                onClick={(event) => void submit(event, "item")}
+              >
+                新建事项
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                disabled={running}
+                onClick={(event) => void submit(event, "kept")}
+              >
+                仅记录
+              </button>
+            </>
+          )}
+          <label className="record-reminder-choice">
+            <input
+              type="checkbox"
+              checked={remindOnHome}
+              disabled={running}
+              onChange={(event) => setRemindOnHome(event.target.checked)}
+            />
+            在首页提醒
+          </label>
         </div>
       )}
       {error && (
@@ -257,8 +273,10 @@ export function Section({
   open,
   toggle,
   add,
+  actions,
   highlighted,
-  onDrop,
+  dropAttention,
+  dropDate,
 }: {
   title: string;
   count: number;
@@ -266,8 +284,10 @@ export function Section({
   open?: boolean;
   toggle?: () => void;
   add?: () => void;
+  actions?: ReactNode;
   highlighted?: boolean;
-  onDrop?: React.DragEventHandler<HTMLElement>;
+  dropAttention?: Attention;
+  dropDate?: string;
 }) {
   const [hasOpened, setHasOpened] = useState(open !== false);
   useEffect(() => {
@@ -276,8 +296,8 @@ export function Section({
   return (
     <section
       className="section"
-      onDragOver={onDrop ? (event) => event.preventDefault() : undefined}
-      onDrop={onDrop}
+      data-drop-attention={dropAttention}
+      data-drop-date={dropDate}
     >
       <div className="section-heading">
         {toggle ? (
@@ -300,15 +320,20 @@ export function Section({
             <small>{count}</small>
           </h2>
         )}
-        {add && (
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={"添加到" + title}
-            onClick={add}
-          >
-            <Plus />
-          </button>
+        {(actions || add) && (
+          <div className="section-actions">
+            {actions}
+            {add && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={"添加到" + title}
+                onClick={add}
+              >
+                <Plus />
+              </button>
+            )}
+          </div>
         )}
       </div>
       {(hasOpened || open !== false) && (

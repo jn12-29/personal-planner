@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { attentions, periods } from "./model.ts";
 import { validDate, validTimezone } from "./dates.ts";
+import { treeSortRules } from "./tree-order.ts";
 import {
   recordCommandSchema,
   recordLinkSchema,
@@ -60,7 +61,7 @@ const restore = z.strictObject({
   independent: z.boolean().optional(),
 });
 
-const reversibleItemCommands = [
+export const reversibleItemCommands = [
   z.strictObject({
     kind: z.literal("create"),
     id: idSchema,
@@ -106,6 +107,11 @@ const batchAction = z.union([
 export const payloadSchema = z.union([
   singleCommandSchema,
   recordCommandSchema,
+  z.strictObject({
+    kind: z.literal("sortTree"),
+    parentId: idSchema.nullable(),
+    rule: z.enum(treeSortRules),
+  }),
   z.strictObject({
     kind: z.literal("recordOrganize"),
     id: idSchema,

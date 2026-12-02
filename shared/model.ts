@@ -1,4 +1,4 @@
-import type { PlannerRecord } from "./records.ts";
+import type { PlannerRecord, recordEditable } from "./records.ts";
 
 export const productName = "Personal Planner";
 export const attentions = ["inbox", "now", "next", "later", "none"] as const;
@@ -113,7 +113,14 @@ export interface CommandError {
   count?: number;
   actionIndex?: number;
   groupId?: string;
+  groupTitle?: string;
   field?: string;
+  candidates?: {
+    id: string;
+    title: string;
+    path?: string;
+    createdAt?: string;
+  }[];
   fieldValues?: {
     base: string | number | boolean | null;
     current: string | number | boolean | null;
@@ -122,7 +129,7 @@ export interface CommandError {
   recordConflict?: {
     id: string;
     revision: number;
-    fields: Partial<Pick<PlannerRecord, "body" | "occurredOn" | "triaged">>;
+    fields: Partial<Pick<PlannerRecord, (typeof recordEditable)[number]>>;
   };
 }
 

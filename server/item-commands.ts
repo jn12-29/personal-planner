@@ -14,9 +14,29 @@ import {
   localDay,
 } from "../shared/dates.ts";
 import type { SingleCommand } from "../shared/commands.ts";
+import {
+  sortedTreeItems,
+  treeSortLabels,
+  type TreeSortRule,
+} from "../shared/tree-order.ts";
 import { activeSql, getItem, getSeries, items, settings } from "./db.ts";
 import { conflict, reject } from "./errors.ts";
 import type { Mutation } from "./mutation.ts";
+
+export function sortTree(
+  m: Mutation,
+  parentId: string | null,
+  rule: TreeSortRule,
+) {
+  const candidates = parentId
+    ? m.descendants(m.activeItem(parentId).id)
+    : items(m.db, activeSql);
+  for (const item of sortedTreeItems(candidates, parentId, rule))
+    m.put(item, false);
+  return m.itemChanges.size
+    ? "已按" + treeSortLabels[rule] + "排序"
+    : "事项顺序已符合所选规则";
+}
 
 export function createItem(
   m: Mutation,

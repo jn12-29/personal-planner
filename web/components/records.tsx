@@ -1,18 +1,22 @@
 import { recordHeading } from "../../shared/model.ts";
-import { useState, type ReactNode } from "react";
+import {
+  startTransition,
+  useOptimistic,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { localDay, prettyDate } from "../../shared/dates.ts";
 import type { Item } from "../../shared/model.ts";
 import { labels, uuid } from "../../shared/model.ts";
-import type { PlannerRecord } from "../../shared/records.ts";
+import type { PlannerRecord, RecordScope } from "../../shared/records.ts";
 import { useResource } from "../resource.ts";
 import { pathText } from "../selectors.ts";
 import { useWorkspace, workspace, type Pending } from "../workspace.ts";
 import { Capture, Confirm, Empty, Segmented } from "./primitives.tsx";
 import { BranchFilter } from "./branch-filter.tsx";
 
-type Scope = "inbox" | "active" | "trash";
 type RecordPage = {
   rows: (PlannerRecord & { excerpt?: string })[];
   total: number;
@@ -36,6 +40,7 @@ function pendingRecord(entry: Pending): RecordPage["rows"][number] | undefined {
     body: value.body,
     occurredOn: value.occurredOn ?? null,
     triaged: value.triaged ?? false,
+    remindOnHome: value.remindOnHome ?? false,
     source: "user",
     refs: value.refs ?? [],
     reviewPeriod: value.reviewPeriod ?? null,
@@ -70,7 +75,7 @@ export function Records({
   filters = false,
   empty = true,
 }: {
-  scope: Scope;
+  scope: RecordScope;
   itemId?: string;
   timezone: string;
   open: (id: string) => void;
@@ -111,11 +116,13 @@ export function Records({
         );
   const list = [...drafts, ...fromServer]
     .map((r) => localEdit(r, state.pending))
-    .filter((record) =>
-      scope === "trash"
-        ? !!record.deletedAt
-        : !record.deletedAt && (scope !== "inbox" || !record.triaged),
-    );
+    .filter((record) => {
+      if (scope === "trash") return !!record.deletedAt;
+      if (record.deletedAt) return false;
+      if (scope === "inbox") return !record.triaged;
+      if (scope === "home") return record.remindOnHome;
+      return true;
+    });
   const days = Map.groupBy(list, ({ createdAt }) =>
     localDay(new Date(createdAt), timezone),
   );
@@ -123,7 +130,7 @@ export function Records({
     setFilter({ ...filter, [key]: value });
     setOffset(0);
   }
-  return (
+  const content = (
     <div className="record-list">
       {filters && (
         <div className="record-filters">
@@ -163,7 +170,7 @@ export function Records({
           无法读取记录，重试
         </button>
       )}
-      {resource.loading && !list.length && (
+      {resource.loading && !list.length && scope !== "home" && (
         <p role="status" className="muted">
           正在读取记录…
         </p>
@@ -189,6 +196,7 @@ export function Records({
               <span className="record-meta">
                 {record.source === "agent" ? "Agent" : "记录"}
                 {record.occurredOn && ` · 发生于 ${record.occurredOn}`}
+                {scope !== "home" && record.remindOnHome && " · 首页提醒"}
                 {state.syncing.has(record.id) && " · 待同步"}
               </span>
             </button>
@@ -215,14 +223,34 @@ export function Records({
       )}
     </div>
   );
+  if (scope !== "home" && scope !== "inbox") return content;
+  if (
+    scope === "home" &&
+    !list.length &&
+    !offset &&
+    !resource.data?.nextOffset &&
+    !resource.error
+  )
+    return null;
+  const heading = scope === "home" ? "随想提醒" : "待整理记录";
+  const headingId =
+    scope === "home" ? "home-record-reminders" : "inbox-records";
+  return (
+    <section className="section" aria-labelledby={headingId}>
+      <div className="section-heading">
+        <h2 id={headingId}>{heading}</h2>
+      </div>
+      {content}
+    </section>
+  );
 }
 
 export function InboxRecords({
-  legacy,
+  inboxItems,
   timezone,
   open,
 }: {
-  legacy: ReactNode;
+  inboxItems: ReactNode;
   timezone: string;
   open: (id: string) => void;
 }) {
@@ -246,9 +274,8 @@ export function InboxRecords({
         timezone={timezone}
         open={open}
         filters={pane === "active"}
-        empty={pane === "active"}
       />
-      {pane === "inbox" && legacy}
+      {pane === "inbox" && inboxItems}
     </>
   );
 }
@@ -309,6 +336,7 @@ export function RecordDetail({
   );
   const fetched = resource.data ?? (pending && pendingRecord(pending));
   const record = fetched && localEdit(fetched, state.pending);
+  const [reminder, setReminder] = useOptimistic(record?.remindOnHome ?? false);
   const [edit, setEdit] = useState<{
     body: string;
     occurredOn: string;
@@ -477,6 +505,28 @@ export function RecordDetail({
               </>
             )}
           </section>
+          {!record.deletedAt && (
+            <label className="record-reminder-choice">
+              <input
+                type="checkbox"
+                checked={reminder}
+                disabled={saving}
+                onChange={(event) => {
+                  const remindOnHome = event.target.checked;
+                  startTransition(async () => {
+                    setReminder(remindOnHome);
+                    await send({
+                      kind: "recordUpdate",
+                      id,
+                      fields: { remindOnHome },
+                      base: { remindOnHome: record.remindOnHome },
+                    });
+                  });
+                }}
+              />
+              在首页提醒
+            </label>
+          )}
           {!!resource.data?.sources?.length && (
             <section className="detail-section">
               <h3>来源</h3>

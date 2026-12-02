@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { addMonths, localDay, nextOccurrence } from "../shared/dates.ts";
-import type { Recurrence } from "../shared/model.ts";
+import { active, bySibling, type Recurrence } from "../shared/model.ts";
 import {
   getItem,
   head,
@@ -157,6 +157,75 @@ test("A07 A08 — independent ordering, cycle rejection and 32 levels", () => {
   const inbox = create("Keep attention");
   send({ kind: "move", id: inbox, parentId: parent, order: "tree" });
   assert.equal(getItem(db, inbox)!.attention, "inbox");
+  db.close();
+});
+
+test("A08 — tree sort persists within sibling groups and supports undo and manual ordering", () => {
+  const { db, send, create } = scenario();
+  const parent = create("项目 10", { attention: "now" });
+  const other = create("项目 2");
+  const add = (title: string, day: number) => {
+    const id = randomUUID();
+    send(
+      { kind: "create", id, title, parentId: parent },
+      { now: new Date(Date.UTC(2026, 11, day)) },
+    );
+    return id;
+  };
+  const late = add("事项 10", 1);
+  const early = add("事项 2", 2);
+  const unscheduled = add("事项 30", 3);
+  const finished = add("已完成", 4);
+  send({ kind: "complete", id: finished });
+  const finishedRank = getItem(db, finished)!.siblingRank;
+  for (const [id, plannedDate] of [
+    [late, "2026-12-20"],
+    [early, "2026-12-10"],
+  ]) {
+    send({
+      kind: "update",
+      id,
+      fields: { plannedDate },
+      base: { plannedDate: null },
+    });
+  }
+  send({ kind: "wait", id: early });
+  const siblings = (parentId: string | null) =>
+    items(db, "parent_id IS ?", parentId)
+      .filter(active)
+      .sort(bySibling)
+      .map(({ id }) => id);
+  const original = getItem(db, late)!;
+  send({ kind: "sortTree", parentId: null, rule: "title" });
+  assert.deepEqual(siblings(null), [other, parent]);
+  assert.deepEqual(siblings(parent), [early, late, unscheduled]);
+  assert.equal(getItem(db, late)?.attentionRank, original.attentionRank);
+  assert.equal(getItem(db, late)?.updatedAt, original.updatedAt);
+  assert.equal(getItem(db, finished)?.siblingRank, finishedRank);
+
+  send({ kind: "sortTree", parentId: parent, rule: "createdAt" });
+  assert.deepEqual(siblings(parent), [unscheduled, early, late]);
+  assert.deepEqual(siblings(null), [other, parent]);
+
+  const sorted = send({
+    kind: "sortTree",
+    parentId: parent,
+    rule: "plannedDate",
+  });
+  assert.ok(sorted.undoId);
+  assert.deepEqual(siblings(parent), [early, late, unscheduled]);
+  const undone = send({ kind: "undo", targetId: sorted.undoId });
+  assert.deepEqual(siblings(parent), [unscheduled, early, late]);
+  send({ kind: "redo", targetId: undone.undoId! });
+  assert.deepEqual(siblings(parent), [early, late, unscheduled]);
+  send({
+    kind: "move",
+    id: unscheduled,
+    parentId: parent,
+    order: "tree",
+    beforeId: early,
+  });
+  assert.deepEqual(siblings(parent), [unscheduled, early, late]);
   db.close();
 });
 

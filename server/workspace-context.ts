@@ -100,11 +100,12 @@ const brief = (item: Item) => ({
 });
 const inline = (value: string) =>
   value.replace(/[\\`*_{}[\]<>|#]/g, "\\$&").replace(/[\r\n]+/g, " ");
-const itemLine = (i: Item) =>
-  inline(clip(i.title, 90)) + ` [${i.id}](${itemLocation(i.id)})`;
+const itemLine = (item: Item, parentPath: string) =>
+  (parentPath ? inline(clip(parentPath, 95)) + " / " : "") +
+  inline(clip(item.title, 90));
 const recordLine = (r: PlannerRecord) =>
   `${r.occurredOn ? "发生 " + r.occurredOn + " · " : ""}录入 ${r.createdAt} · ${r.source === "agent" ? "Agent" : "用户"} · ` +
-  `${inline(clip(recordHeading(r.body), 90))} [${r.id}](${recordLocation(r.id)})`;
+  inline(clip(recordHeading(r.body), 90));
 const dateInfo = (i: Item) =>
   [
     i.plannedDate && "计划 " + i.plannedDate,
@@ -152,7 +153,7 @@ function renderMemory(
 ) {
   const timezone = settings(db).timezone ?? "UTC";
   const today = localDay(now, timezone);
-  const { epoch, revision } = head(db);
+  const { revision } = head(db);
   const root = itemId ? getItem(db, itemId) : null;
   if (itemId && !root)
     throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
@@ -173,10 +174,12 @@ function renderMemory(
     "# Personal Planner · memory.md",
     "",
     `生成 ${now.toISOString()} · ${today} · ${timezone} · v${version}`,
-    `epoch ${epoch} · revision ${revision}`,
+    `工作区修订 ${revision}`,
     "",
     root
-      ? "范围 " + itemLine(root) + " 及其全部层级子事项。"
+      ? "范围 " +
+        itemLine(root, itemTrail(db, root.parentId)) +
+        " 及其全部层级子事项。"
       : "范围 整个工作区。",
     "注意力表示做事顺序，生命周期表示事项状态。计划日用于安排，截止日表示期限。",
     "",
@@ -212,16 +215,15 @@ function renderMemory(
     );
   };
   const scope = itemId
-    ? `planner context ${itemId} --depth 32 --offset 0`
+    ? "planner context <ITEM_ID> --depth 32 --offset 0"
     : "planner workspace active --offset 0";
-  const recordScope = itemId ? ` --item ${itemId}` : "";
+  const recordScope = itemId ? " --item <ITEM_ID>" : "";
   const itemSummary = (item: Item) => {
     const path = itemPath(item, paths)
       .map(({ title }) => title)
       .join(" / ");
     return (
-      itemLine(item) +
-      (path ? " · " + inline(clip(path, 95)) : "") +
+      itemLine(item, path) +
       (item.notes ? " · " + inline(clip(item.notes, 110)) : "")
     );
   };
@@ -394,10 +396,9 @@ function renderMemory(
       ({ item, path }) =>
         labels.lifecycle[item.lifecycle] +
         " · " +
-        itemLine(item) +
+        itemLine(item, path) +
         " · " +
-        localDay(new Date(item.endedAt!), timezone) +
-        (path ? " · " + inline(clip(path, 95)) : ""),
+        localDay(new Date(item.endedAt!), timezone),
     ),
     recent.total,
     `planner review ${days}` + recordScope,
@@ -405,16 +406,13 @@ function renderMemory(
   );
   const suggestion = db
     .prepare(
-      "SELECT id,json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open'",
+      "SELECT json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open'",
     )
     .get();
   section(
     "待审阅变更文件",
     suggestion
-      ? [
-          inline(clip(String(suggestion.title), 90)) +
-            ` [${suggestion.id}](/?changes=${suggestion.id}) · 尚未应用`,
-        ]
+      ? [inline(clip(String(suggestion.title), 90)) + " · 尚未应用"]
       : [],
     Number(!!suggestion),
     "planner changes show",
@@ -423,7 +421,7 @@ function renderMemory(
   output.push(
     "## 深入查询",
     "",
-    "按稳定 ID 使用 `planner item <UUID>` 或 `planner record show <UUID>` 读取完整内容。生成新快照可获取当前状态。",
+    '用 `planner search "标题关键词" --json` 获取匹配对象，再用 `planner item <ID>` 或 `planner record show <ID>` 查看全文。送审前用 `planner workspace --limit 1 --json` 保存基线。',
     "",
   );
   return output.join("\n");

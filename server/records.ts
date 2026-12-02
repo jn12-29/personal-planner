@@ -4,6 +4,7 @@ import {
   recordEditable,
   type PlannerRecord,
   type RecordCommand,
+  type RecordScope,
 } from "../shared/records.ts";
 import { getItem, head, settings, type SqlRow } from "./db.ts";
 import { conflict, reject } from "./errors.ts";
@@ -15,6 +16,7 @@ const recordColumns =
 const dataSelect = "SELECT " + recordColumns + " FROM records";
 
 const unpack = (row: SqlRow): PlannerRecord => ({
+  remindOnHome: false,
   ...JSON.parse(String(row.data)),
   links: JSON.parse(String(row.links)),
 });
@@ -64,7 +66,7 @@ export function linkedRecords(db: DatabaseSync, itemId: string) {
 export function recordPage(
   db: DatabaseSync,
   options: {
-    scope?: "inbox" | "active" | "trash";
+    scope?: RecordScope;
     query?: string;
     itemId?: string;
     from?: string;
@@ -81,6 +83,8 @@ export function recordPage(
   const bindings: SQLInputValue[] = [];
   const query = options.query?.toLowerCase().normalize("NFC");
   if (options.scope === "inbox") clauses.push("triaged = 0");
+  if (options.scope === "home")
+    clauses.push("json_extract(data, '$.remindOnHome') = 1");
   if (options.itemId) {
     clauses.push(
       "id IN (WITH RECURSIVE branch(id) AS (SELECT ? UNION ALL SELECT i.id FROM branch b CROSS JOIN items i ON i.parent_id = b.id WHERE i.deleted_at IS NULL) SELECT record_id FROM record_links JOIN branch ON item_id = branch.id)",
@@ -173,8 +177,13 @@ export function recordPage(
 
 export function recordSemantic(record: PlannerRecord | null) {
   if (!record) return null;
-  const { updatedAt: _updatedAt, revision: _revision, ...rest } = record;
-  return rest;
+  const {
+    updatedAt: _updatedAt,
+    revision: _revision,
+    remindOnHome = false,
+    ...rest
+  } = record;
+  return { ...rest, remindOnHome };
 }
 
 export function applyRecord(
@@ -201,6 +210,7 @@ export function applyRecord(
     }
     m.putRecord(command.id, {
       ...data,
+      remindOnHome: data.remindOnHome ?? false,
       source,
       createdAt: m.time,
       updatedAt: m.time,
@@ -264,6 +274,8 @@ export function applyRecord(
       });
     if (keys.some((key) => fields[key] !== prior[key]))
       m.putRecord(prior.id, { ...prior, ...fields });
+    if (fields.remindOnHome !== undefined && keys.length === 1)
+      return fields.remindOnHome ? "已开启首页提醒" : "已关闭首页提醒";
     return fields.triaged ? "已整理记录" : "已保存记录";
   }
   return reject("INVALID_COMMAND", "无法处理记录命令。");

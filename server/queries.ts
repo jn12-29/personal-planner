@@ -88,7 +88,7 @@ export function changes(
   };
 }
 
-function paths(db: DatabaseSync) {
+export function paths(db: DatabaseSync) {
   const links = new Map(
     db
       .prepare("SELECT id, title, parent_id FROM items")

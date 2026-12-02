@@ -18,4 +18,4 @@ npm run test:e2e -- --workers=1
 npm run build
 ```
 
-提交 PR 时说明改动、复现步骤和测试结果。涉及数据迁移或外部协议时写明兼容性与恢复步骤。 [发布流程](docs/OPERATIONS.md#github-release)
+提交 PR 时说明改动、复现步骤和测试结果。涉及数据迁移或外部协议时写明兼容性与恢复步骤。 [版本管理与发布](docs/OPERATIONS.md#github-release)

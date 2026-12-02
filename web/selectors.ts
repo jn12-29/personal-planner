@@ -40,12 +40,7 @@ export function attentionRows(
     (item) =>
       !item.deletedAt && item.lifecycle === "open" && item.attention === group,
   );
-  return group === "inbox"
-    ? rows.sort(
-        (a, b) =>
-          b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
-      )
-    : rows.sort(byAttention);
+  return rows.sort(byAttention);
 }
 
 export const pathText = (item: Item, items: ReadonlyMap<string, Item>) =>

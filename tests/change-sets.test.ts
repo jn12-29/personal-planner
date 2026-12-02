@@ -20,6 +20,61 @@ import { scenario } from "./helpers.ts";
 const failsWith = (expected: string) => (value: unknown) =>
   value instanceof PlannerError && value.details.code === expected;
 
+test("T23 — dates for new items do not trigger bulk rescheduling review", () => {
+  const { db, create } = scenario();
+  const existing = Array.from({ length: 6 }, (_, index) =>
+    create("已有事项 " + index),
+  );
+  const schedule = (id: string) => ({
+    kind: "update",
+    id,
+    fields: { dueDate: "2026-12-07" },
+    base: { dueDate: null },
+  });
+  const newItems = {
+    id: randomUUID(),
+    title: "新建事项并设置截止日",
+    actions: Array.from({ length: 6 }, (_, index) => {
+      const id = randomUUID();
+      return [{ kind: "create", id, title: "新事项 " + index }, schedule(id)];
+    }).flat(),
+  };
+  const retime = {
+    id: randomUUID(),
+    title: "安排已有事项",
+    actions: existing.map(schedule),
+  };
+  const { epoch, revision } = head(db);
+  const load = (actions: typeof retime.actions) =>
+    loadChangeSet(db, {
+      name: "schedule.json",
+      replace: true,
+      file: {
+        format: "personal-planner.changes",
+        version: 1,
+        id: randomUUID(),
+        epoch,
+        baseRevision: revision,
+        groups: [newItems, { ...retime, actions }],
+      },
+    });
+  const initial = load(retime.actions.slice(0, 1));
+  assert.deepEqual(initial.draft.selected, [newItems.id, retime.id]);
+  assert.deepEqual(
+    changeView(db, initial).groups.map(({ risky }) => risky),
+    [false, false],
+  );
+
+  const bulk = load(retime.actions);
+  assert.deepEqual(bulk.draft.selected, [newItems.id]);
+  assert.deepEqual(
+    changeView(db, bulk).groups.map(({ risky }) => risky),
+    [false, true],
+  );
+  assert.equal(head(db).revision, revision);
+  db.close();
+});
+
 test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact commit, repeat and undo", () => {
   const { db, create, send } = scenario();
   const present = create("当前标题");

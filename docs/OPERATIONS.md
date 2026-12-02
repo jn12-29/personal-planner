@@ -8,21 +8,45 @@
 
 ## 通过 Tailscale 运行
 
-1. 用 [生产配置示例](../config/production.example.yaml) 创建 `~/Library/Application Support/Personal Planner/Production/production.yaml`，并设为仅部署用户可读写。已有配置可以继续使用。配置可以保存在其他绝对路径，并通过命令参数指定。
-2. 用 `tailscale ip -4` 确认宿主机 IPv4，用 `tailscale status` 确认客户端地址。填写 `server.bind`、专用 `server.port` 和精确的 `server.allowedIps`。使用 MagicDNS 时，在 `server.hostnames` 加入浏览器实际使用的域名。 [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)
-3. 将 `storage.dataDir`、`storage.backupDir` 和可选的 `storage.syncDir` 指向互相独立的绝对目录。实时数据库、配置和本地备份都保存在仓库外。数据目录使用本地磁盘。
-4. 用 `npm run doctor` 检查监听、SQLite、备份和 TLS，然后运行 `npm start`。自定义配置时，将同一绝对路径传给两个命令。
-
-把真实部署配置、设备地址和域名、证书与私钥、数据库、备份、导出文件和访问日志保存在仓库外。仓库中的配置示例使用占位值，界面截图使用演示或隔离测试数据。
+在宿主 Mac 的源码目录运行以下命令。已有配置会保留。 [生产配置示例](../config/production.example.yaml)
 
 ```sh
-npm run doctor -- /absolute/path/to/production.yaml
-npm start -- /absolute/path/to/production.yaml
+planner_config="$HOME/Library/Application Support/Personal Planner/Production/production.yaml"
+mkdir -p "$(dirname "$planner_config")"
+cp -n config/production.example.yaml "$planner_config"
+chmod 600 "$planner_config"
+```
+
+编辑配置，将示例 IP 和 `yourname` 换成自己的值。
+
+```yaml
+server:
+  bind: "100.64.0.10"
+  port: 5173
+  allowedIps:
+    - "100.64.0.20"
+  loopback: true
+
+storage:
+  dataDir: "/Users/yourname/Library/Application Support/Personal Planner/Production"
+  backupDir: "/Users/yourname/Library/Application Support/Personal Planner/Production Backups"
+```
+
+- `bind` 填宿主 Mac 的 Tailscale IPv4，用 `tailscale ip -4` 查看。`allowedIps` 逐条填写允许连接的设备 IP，用 `tailscale status` 查看。使用 MagicDNS 时，在 `server.hostnames` 加入浏览器实际使用的域名。 [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)
+- 如果已在本机使用，`storage.dataDir` 填现有 `planner.sqlite` 所在目录。上面的路径对应默认本机工作区。数据、备份和可选的 `storage.syncDir` 使用仓库外互相独立的绝对目录，数据目录使用本地磁盘。
+
+停止正在运行的实例后，检查配置并启动。若配置保存在其他位置，给两个命令都加上 `-- /absolute/path/to/production.yaml`。
+
+```sh
+npm run doctor
+npm start
 ```
 
 从白名单设备打开 `http://TAILSCALE_IP:PORT/`。Tailnet Grants 由所有者授权，只开放所需设备和端口。已有宽泛 Grants 也计入有效访问范围。服务绑定所配置的 Tailscale IPv4，校验 TCP 对端、Host 和写请求 Origin。使用直接连接，保持 Funnel 关闭。 [Tailscale Grants](https://tailscale.com/docs/features/access-control/grants/grants-explained)
 
 在生产 YAML 启用 `server.loopback: true` 后，宿主机可通过 `http://127.0.0.1:PORT/` 或 `http://localhost:PORT/` 打开同一生产工作区。回环入口始终使用本机 HTTP，仍验证 Host 和写请求 Origin。若宿主机也要访问原 Tailscale 地址，将宿主机的 Tailscale IPv4 精确加入 `server.allowedIps`。
+
+把真实配置、证书和私钥、数据库、备份、导出文件与访问日志保存在仓库外。仓库示例使用占位值，界面截图使用演示或隔离测试数据。
 
 ### HTTPS 和离线
 
@@ -119,7 +143,23 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 ## GitHub Release
 
-在准备发布的 commit 上运行 CI 的同一套检查。确认 app、CLI 和 tag 版本一致。打包保留同一份候选制品，再在空安装前缀校验并安装。
+### 版本管理
+
+维护者在准备发布时选择 SemVer。兼容的修复升 patch，兼容的新功能升 minor，破坏兼容性的变更升 major。预发行使用 `X.Y.Z-rc.N`。
+
+服务端和网页显示根目录 `package.json` 的版本，CLI 显示 `cli/package.json` 的版本。以根目录清单为准，在仓库根目录执行以下命令。把示例中的 `minor` 换成所需级别或目标版本，例如 `1.3.0-rc.1`。npm 会同步根目录的 `package-lock.json`，再用同一个版本更新 CLI 清单。
+
+```sh
+npm version minor --no-git-tag-version
+planner_version=$(node -p 'require("./package.json").version')
+npm --prefix ./cli version "$planner_version" --no-git-tag-version
+```
+
+版本改动随源码提交。GitHub Verify 在推送到 `main` 或发起 PR 时运行，打包脚本自动核对服务端、CLI 清单及 tarball 元数据的版本。发布者在核对候选 commit 后创建 `v<version>` tag。本地试用构建沿用清单中声明的版本，可用 `planner doctor` 读取 CLI 和服务端版本。Agent API 版本独立显示。
+
+### 构建与发布
+
+在准备发布的 commit 上运行 CI 的同一套检查。打包保留同一份候选制品，再在空安装前缀校验并安装。
 
 ```sh
 npm run pack:cli

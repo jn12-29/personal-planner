@@ -25,6 +25,7 @@ import {
   type Item,
 } from "../shared/model.ts";
 import { request } from "./api.ts";
+import { usePlannerDrag } from "./drag.ts";
 import { DateDialog, Detail } from "./components/detail.tsx";
 import {
   Feedback,
@@ -485,6 +486,27 @@ export function App() {
     );
   }
 
+  usePlannerDrag({
+    reorder: (id, targetId, axis, position) => {
+      const target = state.items.get(targetId);
+      if (target) drop(id, target, axis, position);
+    },
+    attention: (id, attention) =>
+      execute({ kind: "move", id, attention, order: "attention" }),
+    date: (id, fields, day) => {
+      const item = state.items.get(id);
+      if (!item) return;
+      const changed = fields.filter((field) => item[field] !== day);
+      if (!changed.length) return;
+      execute({
+        kind: "update",
+        id,
+        fields: Object.fromEntries(changed.map((field) => [field, day])),
+        base: Object.fromEntries(changed.map((field) => [field, item[field]])),
+      });
+    },
+  });
+
   function order(item: Item, axis: Order, offset: -1 | 1) {
     const list = inView(item, axis);
     const target = list[list.findIndex(({ id }) => item.id === id) + offset];
@@ -560,7 +582,6 @@ export function App() {
     finish,
     order,
     indent,
-    drop,
     permanent,
     select: selectItem,
     parent: (items) => setOverlay({ kind: "parent", items }),
@@ -671,9 +692,6 @@ export function App() {
         inbox={() => navigate({ view: "inbox" })}
         later={preferences.later}
         setLater={(later) => setPreferences((value) => ({ ...value, later }))}
-        move={(id, attention: Attention) =>
-          execute({ kind: "move", id, attention, order: "attention" })
-        }
         inboxOnly={route.view === "inbox"}
         recordCount={recordCount}
         timezone={timeZone}
@@ -691,6 +709,7 @@ export function App() {
         row={render}
         focus={focus}
         reset={() => navigate({ view: "tree" })}
+        sort={(parentId, rule) => execute({ kind: "sortTree", parentId, rule })}
       />
     );
   else if (route.view === "schedule")
@@ -703,14 +722,6 @@ export function App() {
         timelineOpen={open}
         timelineEdit={(item, field) =>
           setOverlay({ kind: "date", item, field })
-        }
-        changeDate={(item, field, value) =>
-          execute({
-            kind: "update",
-            id: item.id,
-            fields: { [field]: value },
-            base: { [field]: item[field] },
-          })
         }
       />
     );

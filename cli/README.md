@@ -20,7 +20,7 @@ Use the address you can open in your browser. From another device, use the
 workspace's approved private network address. Reinstalling preserves the saved
 address and client ID. For a prerelease, use the download URL for its specific tag.
 
-Use `planner changes --help` to generate, load, preview and review an external
-change file. Use `planner describe --json` for the running server's schemas.
+Use `planner changes load intent.json` to send a short JSON intent for review.
+See `planner changes --help` for examples and `planner describe --json` for schemas.
 
 MIT licensed. See [LICENSE](LICENSE).

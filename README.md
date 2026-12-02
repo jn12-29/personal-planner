@@ -18,7 +18,7 @@ npm start
 
 首次启动使用空工作区，打开 [本机工作区](http://127.0.0.1:5173/)。数据保存在 `~/Library/Application Support/Personal Planner/Production/`，更新时继续使用同一数据目录。
 
-后台运行、Tailscale 访问、升级和备份恢复见 [部署与数据维护](docs/OPERATIONS.md)。
+需要让手机或其他电脑连接时，按示例创建配置文件。 [Tailscale 配置](docs/OPERATIONS.md#通过-tailscale-运行) · [后台运行、升级和备份恢复](docs/OPERATIONS.md)
 
 ## 连接 Shell Agent
 
@@ -35,6 +35,6 @@ planner config set server http://127.0.0.1:5173
 planner doctor
 ```
 
-预发行版使用对应 Release 的固定 tag 下载地址。Agent 可读取工作区、交付变更文件，由你在网页编辑、预览并应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
+预发行版使用对应 Release 的固定 tag 下载地址。Agent 可以用事项名称或路径描述建议，直接用 `planner changes load` 送审，再交给你在网页编辑、预览和应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 
 [产品规格](design/PRODUCT_SPEC.md) · [参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [MIT](LICENSE)

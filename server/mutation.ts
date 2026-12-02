@@ -11,6 +11,11 @@ import {
   type WorkspaceSettings,
 } from "../shared/model.ts";
 import {
+  insertionRank,
+  rankStep,
+  type RankAxis,
+} from "../shared/tree-order.ts";
+import {
   activeSql,
   childCounts,
   getItem,
@@ -110,6 +115,7 @@ export class Mutation {
     const before = getRecord(this.db, id);
     const after = record && {
       ...record,
+      remindOnHome: record.remindOnHome ?? false,
       links: [...record.links].sort((a, b) => a.itemId.localeCompare(b.itemId)),
       updatedAt: touch ? this.time : record.updatedAt,
       revision: touch ? this.revision : record.revision,
@@ -189,7 +195,7 @@ export class Mutation {
   }
 
   rank(
-    axis: "siblingRank" | "attentionRank",
+    axis: RankAxis,
     group: string | null,
     id?: string,
     beforeId?: string | null,
@@ -200,7 +206,7 @@ export class Mutation {
           ? "SELECT max(sibling_rank) AS rank FROM items WHERE parent_id IS ? AND deleted_at IS NULL"
           : "SELECT max(attention_rank) AS rank FROM items WHERE attention = ? AND " +
             activeSql;
-      return Number(this.db.prepare(query).get(group)!.rank ?? 0) + 2048;
+      return Number(this.db.prepare(query).get(group)!.rank ?? 0) + rankStep;
     }
     const groupItems =
       axis === "siblingRank"
@@ -209,17 +215,9 @@ export class Mutation {
             byAttention,
           );
     const list = groupItems.filter((item) => item.id !== id);
-    const index = beforeId
-      ? list.findIndex((item) => item.id === beforeId)
-      : list.length;
+    const index = list.findIndex((item) => item.id === beforeId);
     if (index < 0) conflict("ORDER_CHANGED", "目标位置已变动，请重试。");
-    const previous = list[index - 1]?.[axis] ?? 0;
-    const following = list[index]?.[axis] ?? previous + 2048;
-    if (following - previous > 1) return Math.floor((previous + following) / 2);
-    list.forEach((item, position) =>
-      this.put({ ...item, [axis]: (position + 1) * 2048 }, false),
-    );
-    return index * 2048 + 1024;
+    return insertionRank(list, axis, index, (item) => this.put(item, false));
   }
 
   setMember(

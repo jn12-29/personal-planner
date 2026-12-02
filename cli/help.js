@@ -17,22 +17,22 @@ const topics = {
   ],
   memory: [
     "planner memory [--item UUID] [--days 7|30] [--limit N] > memory.md",
-    "Write a current Markdown snapshot to stdout. Use context and record show for the full source. Refresh a saved snapshot before making changes.",
+    "Write a Markdown snapshot with titles and project paths. Use search --json to look up matching items or records, then item or record show to read the full source.",
   ],
   context: [
     "planner context <UUID> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--depth N] [--offset N] [--limit N] --json",
     "Read an item's path, paginated descendants, recent records and actual outcomes.",
   ],
   capture: [
-    "planner capture <text>  |  planner capture --stdin",
-    "Preserve the original text as a record awaiting clarification.",
+    "planner capture <text> [--remind-on-home]  |  planner capture --stdin [--remind-on-home]",
+    "Preserve the original text as a record awaiting clarification. --remind-on-home also shows it on the home page.",
   ],
   "record add": [
-    "planner record add <text> [--link UUID] [--date YYYY-MM-DD]  |  planner record add --stdin [--link UUID]",
+    "planner record add <text> [--link UUID] [--date YYYY-MM-DD] [--remind-on-home]  |  planner record add --stdin [--link UUID] [--remind-on-home]",
     "Keep the original as a clarified record. --date is the occurrence date, distinct from when it was recorded.",
   ],
   "record list": [
-    "planner record list [--scope active|inbox|trash] [--item UUID] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--offset N]",
+    "planner record list [--scope active|inbox|home|trash] [--item UUID] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--offset N]",
     "List a page of records. Follow nextOffset until null.",
   ],
   "record show": [
@@ -63,15 +63,15 @@ const topics = {
     "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] --json",
     `Read finished items, pending work and records for a period. The workspace time zone defines the dates.
 
-Project review example (set PROJECT to an ID from memory):
+Project review example (set PROJECT to the matching ID from the search result):
   planner memory > memory.md
+  planner search "project title" --type item --json
   planner context "$PROJECT" --json > project.json
   planner review 7 --item "$PROJECT" --json > period.json
-  planner describe --json > contracts.json
 
 Use from and to from period.json, completed items with lifecycle done, and the actual record bodies. Read complete evidence with planner record show ID when a result is truncated. Distinguish completed work, cancelled items, open work and unknowns. If there is nothing to report, stop.
 
-Write a change file outside Planner using the current epoch and revision. Use a recordCreate action with triaged: true, reviewPeriod: { from, to }, links: [{ itemId: PROJECT, role: "related" }] and refs: [{ type: "record" or "item", id, revision }] for each source. Use planner changes --help for the envelope. With permission load the file and use its review URL. After applying, use planner record show NEW_RECORD_ID to verify the report and open it from the project's related records or search.`,
+Write an intent using a recordCreate action with triaged: true, reviewPeriod: { from, to }, links: [{ item: { id: PROJECT } }] and refs: [{ record: { id: RECORD_ID } }] or [{ item: { id: ITEM_ID } }]. With permission run planner changes load intent.json --context project.json and use its review URL. After applying, open the report from the project's related records or search.`,
   ],
   activity: [
     "planner activity [--offset N] --json",
@@ -90,39 +90,27 @@ Write a change file outside Planner using the current epoch and revision. Use a 
     "Undo an Agent batch by ID, subject to later edits. A file or stdin may supply an exact envelope for a safe retry.",
   ],
   changes: [
-    "planner changes load <file.json> [--replace]  |  planner changes show [ID]",
-    "Generate your file outside Planner, using memory, context and describe. Give the file to the user. Load it only when the user authorizes loading. Loading stages one file without changing items or records. Use the returned URL to review it. Use --replace only to replace the current open file.",
-    `Example UTF-8 JSON, using the reader's actual epoch and revision in place of the example values:
+    "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
+    "Load a short JSON intent directly into review. Load only with authorization, then open the returned URL. Use --replace only to replace the current review.",
+    `Example intent:
 {
-  "format": "personal-planner.changes",
-  "version": 1,
-  "id": "ed6dc82a-24d3-4a2e-b8bf-75fae7efe209",
-  "epoch": "c69df09e-e763-4dad-b777-316f6b0f153a",
-  "baseRevision": 12,
-  "title": "安排下周阅读",
-  "groups": [{
-    "id": "493ce168-ee85-4287-aa07-4b7541b46c74",
-    "title": "新建阅读事项",
-    "actions": [{
-      "kind": "create",
-      "id": "323253ef-dee1-49ea-9d46-75c67f6b8231",
-      "title": "阅读研究笔记",
-      "attention": "next"
-    }]
-  }]
+  "actions": [
+    { "kind": "create", "title": "阅读研究笔记", "as": "阅读", "attention": "next" },
+    { "kind": "recordCreate", "body": "先看方法部分。", "links": [{ "item": "$阅读" }] },
+    { "kind": "move", "item": "论文 / 补对照实验", "attention": "next" }
+  ]
 }
 
-After writing the file:
-  planner changes load reading.planner-changes.json
-  planner changes show --json
-  planner changes preview --select GROUP_ID --json
-  planner changes apply --select GROUP_ID --draft-revision D --base-revision R
+When referring to existing objects, save planner workspace --limit 1 --json (or planner context ID --json) before reading and planning. Then run:
+  planner changes load intent.json --context snapshot.json
 
-Use D and R from the reviewed preview. The web review lets you edit and choose before applying. CLI previews reflect the latest human edits. Changes apply requires an explicit selection. Undo using the returned undoId. The original file stays on its device.`,
+Use a unique exact item title or full path with " / ", an exact record heading, or { "id": "UUID" } to disambiguate. A creation can declare an optional "as" alias for later references. An optional "groups" array of { "title", "actions" } replaces "actions" when review needs separate selections.`,
   ],
   "changes load": [
-    "planner changes load <file.json> [--replace]",
-    "Stage one explicit file. --replace discards an open file only after the new one validates.",
+    "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
+    `Stage a short intent or a complete change file. Use - to read JSON from stdin. For existing targets in a short intent, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates.
+
+Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. See planner changes --help for an example and planner describe --json for the schema.`,
   ],
   "changes show": [
     "planner changes show [ID] --json",
@@ -175,7 +163,7 @@ Write:
   preview [--file batch.json]     See the actual proposed patch
   apply [--file batch.json]       Commit an authorized batch
   undo <undo-id>                  Reverse an applied Agent batch
-  changes --help                  Stage an external JSON file for editing and review
+  changes --help                  Stage changes from a short JSON intent
 
 Use planner <command> --help for parameters. --server overrides PLANNER_SERVER,
 then the saved address. Pipe input to preview, apply or undo to send an exact

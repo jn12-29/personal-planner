@@ -131,19 +131,21 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     memoryTimes.push(performance.now() - start);
     memorySizes.push(Buffer.byteLength(text));
     assert.match(text, /## 远期截止[\s\S]*截止.*\n/);
-    assert.ok(text.includes(far.id));
-    assert.ok(text.includes(pendingChange));
+    assert.ok(text.includes(far.title));
+    assert.ok(text.includes("独立待审文件 · 尚未应用"));
+    assert.ok(!text.includes(pendingChange));
     assert.ok(text.includes("## 近期记录") && text.includes("## 实际结束"));
     assert.ok(!text.includes("未保存进计划的建议"));
     const inProgress = text.slice(
       text.indexOf("## 当前"),
       text.indexOf("## 接下来"),
     );
-    assert.ok(!inProgress.includes(waiting.id));
+    const waitingTitle = getItem(db, waiting.id)!.title;
+    assert.ok(!inProgress.includes(waitingTitle));
     assert.ok(
       text
         .slice(text.indexOf("## 等待与跟进"), text.indexOf("## 逾期截止"))
-        .includes(waiting.id),
+        .includes(waitingTitle),
     );
   }
   const numbers = {

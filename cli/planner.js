@@ -81,6 +81,43 @@ function readEnvelope(file) {
   }
 }
 
+function readChangeJson(file, label) {
+  let content;
+  try {
+    content = readFileSync(file && file !== "-" ? file : 0);
+  } catch {
+    usage("Could not read " + label + ".");
+  }
+  if (content.byteLength > 1_900_000)
+    usage(label + " must be smaller than 1.9 MB.");
+  try {
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(content),
+    );
+  } catch {
+    usage(label + " must be valid UTF-8 JSON.");
+  }
+}
+
+function readChangeContext(file) {
+  if (file === undefined) return undefined;
+  if (file === "-") usage("Save the workspace context to a JSON file.");
+  const { epoch, revision } =
+    readChangeJson(file, "The workspace context") ?? {};
+  if (!epoch || !Number.isSafeInteger(revision))
+    usage(
+      "Use a JSON context with epoch and revision from planner workspace or planner context.",
+    );
+  return { epoch, revision };
+}
+
+function saveRetryFile(id, payload) {
+  const path = join(configDirectory, "retry-" + id + ".json");
+  mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify(payload), { mode: 0o600, flag: "wx" });
+  return path;
+}
+
 async function request(origin, path, body) {
   let response;
   let text;
@@ -99,7 +136,7 @@ async function request(origin, path, body) {
   } catch {
     throw new CliError(
       "NETWORK",
-      body === undefined
+      body === undefined || path === "/changes/prepare"
         ? "Connection failed. Check the server address and Tailnet."
         : "The result is unknown. Read the current state or retry the exact envelope and commandId.",
       5,
@@ -174,12 +211,7 @@ async function direct(origin, stored, payload) {
     );
   } catch (error) {
     if (error.code === "NETWORK") {
-      const retryFile = join(configDirectory, "retry-" + commandId + ".json");
-      mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
-      writeFileSync(retryFile, JSON.stringify(envelope), {
-        mode: 0o600,
-        flag: "wx",
-      });
+      const retryFile = saveRetryFile(commandId, envelope);
       error.details = { ...error.details, commandId, retryFile };
     }
     throw error;
@@ -209,6 +241,7 @@ try {
       server: { type: "string" },
       json: { type: "boolean" },
       file: { type: "string" },
+      context: { type: "string" },
       offset: { type: "string" },
       limit: { type: "string" },
       scope: { type: "string" },
@@ -222,6 +255,7 @@ try {
       to: { type: "string" },
       link: { type: "string" },
       date: { type: "string" },
+      "remind-on-home": { type: "boolean" },
       stdin: { type: "boolean" },
       select: { type: "string" },
       all: { type: "boolean" },
@@ -291,35 +325,38 @@ try {
     } else if (command === "changes" && !extra.length) {
       const root = "/changes";
       if (operation === "load" && argument) {
-        let content;
+        const source = readChangeJson(argument, "The chosen change input");
+        const prepared = source?.format === "personal-planner.changes";
+        const file = prepared
+          ? source
+          : await send(root + "/prepare", {
+              intent: source,
+              context: readChangeContext(values.context),
+            });
+        const replace = values.replace ?? false;
         try {
-          content = readFileSync(argument);
-        } catch {
-          usage("Could not read the chosen local change file.");
-        }
-        if (content.byteLength > 1_900_000)
-          usage("A change file must be smaller than 1.9 MB.");
-        let file;
-        try {
-          file = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(content),
+          result = await send(root + "/load", {
+            name: argument === "-" ? "stdin.json" : basename(argument),
+            file,
+            replace,
+          });
+        } catch (error) {
+          if (error.code !== "NETWORK") throw error;
+          const retryFile =
+            prepared && argument !== "-"
+              ? argument
+              : saveRetryFile(randomUUID(), file);
+          throw new CliError(
+            "NETWORK",
+            "The review might already be staged. Check with planner changes show " +
+              file.id +
+              ", or retry loading " +
+              retryFile +
+              (replace ? " with --replace." : "."),
+            5,
+            { id: file.id, retryFile, replace },
           );
-        } catch {
-          usage("The chosen change file must be valid UTF-8 JSON.");
         }
-        if (
-          file?.format !== "personal-planner.changes" ||
-          file.version !== 1 ||
-          !Array.isArray(file.groups)
-        )
-          usage(
-            "Expected personal-planner.changes version 1. See planner changes --help.",
-          );
-        result = await send(root + "/load", {
-          name: basename(argument),
-          file,
-          replace: values.replace ?? false,
-        });
       } else if (["show", "preview", "apply", "discard"].includes(operation)) {
         const current = argument
           ? { id: argument }
@@ -494,6 +531,7 @@ try {
             id: randomUUID(),
             body,
             triaged: !capture,
+            remindOnHome: values["remind-on-home"],
             occurredOn: values.date ?? null,
             links: values.link
               ? [{ itemId: values.link, role: "related" }]

@@ -71,6 +71,7 @@ export function seed(
             : "Long Markdown。列出变量 XY。\n".repeat(600) +
               "\n末尾核验 50% + Measurement"),
         triaged: i >= 150,
+        remindOnHome: false,
         source: "user",
         occurredOn: null,
         reviewPeriod: null,

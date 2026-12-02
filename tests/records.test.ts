@@ -33,7 +33,7 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
     JSON.stringify({ timezone: "Asia/Shanghai", theme: "system" }),
   );
   migrate(db);
-  assert.equal(versionOf(db), 3);
+  assert.equal(versionOf(db), 4);
   assert.equal(head(db).epoch, epoch);
   const { create, send } = scenario(db);
   const legacy = create("仍是旧的待整理事项");
@@ -97,18 +97,25 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   assert.equal(scoped.children[0].item.id, task);
   assert.equal(scoped.records.rows[0].id, id);
   assert.equal(scoped.records.rows[0].truncated, true);
-  const markdown = memoryMarkdown(db, "test", {
+  const memoryOptions = {
     days: 7,
     limit: 4,
     now: new Date("2026-12-01T04:00:00Z"),
-  });
+  };
+  const markdown = memoryMarkdown(db, "test", memoryOptions);
   assert.match(markdown, /Asia\/Shanghai/);
-  assert.ok(
-    markdown.includes(root) &&
-      markdown.includes(legacy) &&
-      markdown.includes(task) &&
-      markdown.includes(id),
-  );
+  assert.match(markdown, /研究计划 \/ 检查实验结果/);
+  assert.match(markdown, /仍是旧的待整理事项/);
+  assert.match(markdown, /原始记录 \+ 过滤符号 %/);
+  const focused = memoryMarkdown(db, "test", {
+    ...memoryOptions,
+    itemId: task,
+  });
+  assert.match(focused, /范围 研究计划 \/ 检查实验结果/);
+  for (const internal of [root, legacy, task, id, epoch]) {
+    assert.ok(!markdown.includes(internal));
+    assert.ok(!focused.includes(internal));
+  }
   runAgentCommand(db, "undo", {
     ...command,
     commandId: randomUUID(),
@@ -136,7 +143,7 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   content.schemaVersion = 1;
   content.checksum = digest(JSON.stringify(content.data));
   importJson(old, JSON.stringify(content));
-  assert.equal(versionOf(old), 3);
+  assert.equal(versionOf(old), 4);
   assert.equal(getRecord(old, id), null);
   send({ kind: "trash", id: root });
   send({ kind: "permanent", id: root });

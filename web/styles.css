@@ -109,6 +109,7 @@ button:active:not(:disabled) {
 }
 button svg,
 summary svg,
+.drag-handle svg,
 .crumb svg,
 .row-meta svg,
 .capture svg,
@@ -530,6 +531,11 @@ kbd {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .section-toggle {
   display: flex;
   align-items: center;
@@ -601,6 +607,25 @@ kbd {
 .row[data-drop="into"] {
   box-shadow: inset 0 0 0 2px var(--accent);
   background: var(--tint);
+}
+[data-drop="destination"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--tint);
+}
+[data-drag-item],
+[data-drag-date] {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+[data-planner-drag] {
+  user-select: none;
+}
+[data-dragging] {
+  opacity: 0.55;
+  cursor: grabbing;
 }
 .row-content {
   flex: 1;
@@ -674,10 +699,10 @@ kbd {
   flex: none;
   gap: 1px;
 }
-.drag-handle {
-  color: var(--muted);
-  cursor: grab;
-  opacity: 0.7;
+.drag-handle:hover,
+.drag-handle[data-dragging] {
+  color: var(--text);
+  background: var(--secondary);
 }
 .drag-handle:active {
   cursor: grabbing;
@@ -776,6 +801,17 @@ kbd {
 .popup button:hover,
 .popup .menu-group summary:hover {
   background: var(--tint);
+}
+.tree-sort .popup {
+  width: 205px;
+}
+.tree-sort .popup button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tree-sort .popup small {
+  margin-left: 4px;
 }
 .order-controls {
   display: grid;
@@ -1284,6 +1320,28 @@ kbd {
 .feedback .button:hover {
   background: #8884;
 }
+.feedback-countdown {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .feedback-countdown {
+    display: block;
+    position: absolute;
+    inset: auto 8px 3px;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+    opacity: 0.55;
+    pointer-events: none;
+    transform-origin: left;
+    animation: feedback-countdown linear forwards;
+  }
+  @keyframes feedback-countdown {
+    to {
+      transform: scaleX(0);
+    }
+  }
+}
 .batch-bar:has(~ .feedback) {
   bottom: 72px;
 }
@@ -1348,8 +1406,7 @@ kbd {
   .crumb span,
   .crumb svg,
   .top-actions .button span,
-  .top-actions kbd,
-  .row-actions .drag-handle {
+  .top-actions kbd {
     display: none;
   }
   .mobile-settings,
@@ -1371,6 +1428,9 @@ kbd {
   }
   .page {
     padding: 23px 14px calc(99px + env(safe-area-inset-bottom));
+  }
+  body:has(.batch-bar) .page {
+    padding-bottom: calc(280px + env(safe-area-inset-bottom));
   }
   .capture {
     gap: 6px;
@@ -1497,8 +1557,30 @@ kbd {
 
 .capture-alternatives {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 16px;
   margin: 3px 8px 0;
+  font-size: 13px;
+}
+.record-reminder-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.record-reminder-choice input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.month-agenda-day {
+  margin: 10px 0 16px;
+}
+.month-agenda-day h3 {
+  margin: 0 0 5px;
+  color: var(--muted);
   font-size: 13px;
 }
 .record-list {

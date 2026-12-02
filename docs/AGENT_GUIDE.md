@@ -12,7 +12,7 @@ planner --help
 planner memory > memory.md
 ```
 
-`--server` 或 `PLANNER_SERVER` 可临时指定地址。每次处理前重新生成 `memory.md`，再按 ID 查询相关内容。
+`--server` 或 `PLANNER_SERVER` 可临时指定地址。每次处理前重新生成 `memory.md`。从摘要的标题或路径定位相关内容，需要精确引用时用 `planner search "标题关键词" --json` 查询 ID。
 
 ## 查找与直接操作
 
@@ -21,27 +21,43 @@ planner workspace inbox --json
 planner search '样本 + 校验' --type all --json
 planner context PROJECT_UUID --limit 20 --json
 planner record show RECORD_UUID --json
+planner record list --scope home --json
 planner capture '新的观察，稍后整理'
+planner capture '下次回顾时核对这段记录' --remind-on-home
 planner record add '完成对照组复核' --link PROJECT_UUID
 planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 ```
 
+首页提醒默认关闭，独立于整理状态。可用 `recordUpdate` 将 `remindOnHome` 写入 `fields`。
+
 请先搜索已有对象，保留原始观察，依据实际内容决定是否需要事项、归属和日期。只有获得直接写入授权时才使用写命令。多项直接操作可以用 `planner preview --file batch.json` 检查后调用 `planner apply --file batch.json`，沿用同一命令 ID 重试。成功后回报实际改动和 `undoId`。详情见 `planner apply --help`。
 
-## 生成并审阅变更文件
+## 送审变更
 
-1. Agent 读取最新记忆和相关对象，参考 `planner changes --help` 在本机生成 UTF-8 JSON。文件携带当前 `epoch`、修订和来源引用。记录中的假设和未确认行动继续保留在原文。
-2. 用户选择文件，或授权 Agent 载入。一个工作区可以有一份待审阅文件。只有明确要换掉它时使用 `--replace`。
+1. 如果会引用已有对象，先用 `planner workspace --limit 1 --json > snapshot.json` 保存读工作区时的修订。也可直接使用 `planner context UUID --json` 的输出。读相关内容后，把拟改动作写成 UTF-8 JSON。
+
+   ```json
+   {
+     "actions": [
+       { "kind": "create", "title": "阅读研究笔记", "as": "阅读" },
+       { "kind": "recordCreate", "body": "先看方法部分。", "links": [{ "item": "$阅读" }] },
+       { "kind": "move", "item": "论文 / 补对照实验", "attention": "next" }
+     ]
+   }
+   ```
+
+   用唯一标题、完整路径或记录首行标题引用已有对象。重名时，按返回的候选细化路径或使用 `{"id":"UUID"}`。若工作区已更新，重新读取并核对意图。
+
+2. 获得授权后，直接送审。Planner 会解析意图、填好内部字段，再返回审阅链接。只创建新对象时可省略 `--context`。可以用 `planner changes load -` 从标准输入送审。一个工作区可以有一份待审阅文件。只有明确要换掉它时使用 `--replace`。
 
    ```sh
-   planner changes load next-week.planner-changes.json
-   planner changes show --json
+   planner changes load intent.json --context snapshot.json
    ```
 
 3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
 
-文件级 `refs` 是所有组共享的依据。只支持一个独立建议的来源放在该组的 `refs` 中。修改已有字段时在 `base` 写入生成建议时读到的字段原值，便于和用户并发编辑的当前值比较。关联同文件新增事项时，使用该事项的 ID，保留创建组与引用组的依赖。
+用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。引用前面新建的对象时用 `$别名`，Planner 会补齐组依赖。需要注明依据时，用 `refs` 引用已有对象，例如 `{"record":"试验观察"}`。顶层依据适用于所有组，组内依据只适用于该组。用 `planner describe --json` 查看完整 schema。
 
 CLI 也可审阅并应用已获授权的明确选择，预览会包含网页草稿的最终编辑值。
 

@@ -62,6 +62,7 @@ export function Timeline({
   edit?: (item: Item, field: DateField) => void;
 }) {
   const allDates = useMemo(() => eventsFor(items, true), [items]);
+  const editable = Boolean(edit);
   const days = Array.from({ length: span }, (_, index) =>
     addDays(start, index),
   );
@@ -156,11 +157,18 @@ export function Timeline({
         type={open ? "button" : undefined}
         className="timeline-marker"
         onClick={open ? () => setSelected(event) : undefined}
+        data-drag-date={editable ? event.item.id : undefined}
+        data-drag-fields={editable ? event.fields.join(",") : undefined}
         aria-label={`${event.item.title} · ${event.date} · ${event.fields.map((field) => labels.date[field]).join("、")}`}
       >
         <span className="timeline-symbols">
           {event.fields.map((field) => (
-            <span key={field} className={field}>
+            <span
+              key={field}
+              className={field}
+              data-drag-date={editable ? event.item.id : undefined}
+              data-drag-fields={editable ? field : undefined}
+            >
               {symbols[field]}{" "}
               <span className="timeline-type">{labels.date[field]}</span>
             </span>
@@ -227,6 +235,7 @@ export function Timeline({
               <div
                 className="timeline-aux-row"
                 key={event.date + event.item.id}
+                data-drop-date={editable ? event.date : undefined}
               >
                 <time dateTime={event.date}>{event.date}</time>
                 {marker(event)}
@@ -245,17 +254,21 @@ export function Timeline({
               day === today ||
               index === 0 ||
               period(days[index - 1]) !== period(day);
-            if (!list.length && !boundary) return null;
+            if (!list.length && !boundary && !editable) return null;
             return (
-              <li key={day} className={period(day)}>
+              <li
+                key={day}
+                className={period(day)}
+                data-drop-date={editable ? day : undefined}
+              >
                 <time dateTime={day}>
                   {zone(day)} · {prettyDate(day)}
                 </time>
                 {list.length ? (
                   events(list, 3)
-                ) : (
+                ) : boundary ? (
                   <span className="muted">该日无日期安排</span>
-                )}
+                ) : null}
               </li>
             );
           })}
@@ -275,7 +288,12 @@ export function Timeline({
               <tr>
                 <th scope="col">主线</th>
                 {days.map((day) => (
-                  <th key={day} scope="col" className={period(day)}>
+                  <th
+                    key={day}
+                    scope="col"
+                    className={period(day)}
+                    data-drop-date={editable ? day : undefined}
+                  >
                     <time dateTime={day}>{day.slice(5).replace("-", "/")}</time>
                     {(day === today ||
                       day === start ||
@@ -305,7 +323,11 @@ export function Timeline({
                     </button>
                   </th>
                   {days.map((day) => (
-                    <td key={day} className={period(day)}>
+                    <td
+                      key={day}
+                      className={period(day)}
+                      data-drop-date={editable ? day : undefined}
+                    >
                       {folded.has(id) ? (
                         track.get(day)?.length ? (
                           <span className="muted">
@@ -342,7 +364,11 @@ export function Timeline({
             >
               {() =>
                 entries.map(([day, rows]) => (
-                  <div className="timeline-aux-row" key={day}>
+                  <div
+                    className="timeline-aux-row"
+                    key={day}
+                    data-drop-date={editable ? day : undefined}
+                  >
                     <time dateTime={day}>{day}</time>
                     {events([...rows.values()])}
                   </div>
@@ -358,7 +384,12 @@ export function Timeline({
           {undated.slice(0, 30).map((item) => (
             <div className="timeline-aux-row" key={item.id}>
               {open ? (
-                <button className="text-button" onClick={() => open(item)}>
+                <button
+                  className="text-button"
+                  onClick={() => open(item)}
+                  data-drag-date={editable ? item.id : undefined}
+                  data-drag-fields={editable ? "plannedDate" : undefined}
+                >
                   {item.title}
                 </button>
               ) : (

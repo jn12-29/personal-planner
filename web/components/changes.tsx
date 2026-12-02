@@ -55,6 +55,7 @@ const captions: Record<EditKey, string> = {
   body: "记录正文",
   occurredOn: "发生日期",
   triaged: "已整理",
+  remindOnHome: "在首页提醒",
   role: "关联方式",
   itemId: "关联事项",
   links: "关联事项",
@@ -176,7 +177,13 @@ const enumChoices: Partial<
     { value: "root", label: "移到根层" },
   ],
 };
-const flagKeys: EditKey[] = ["triaged", "branch", "independent", "subtree"];
+const flagKeys: EditKey[] = [
+  "triaged",
+  "remindOnHome",
+  "branch",
+  "independent",
+  "subtree",
+];
 const dateKeys: EditKey[] = [
   "plannedDate",
   "dueDate",

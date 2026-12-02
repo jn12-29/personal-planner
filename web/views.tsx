@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   ArrowDown,
+  ArrowDownUp,
   ChevronLeft,
   ChevronRight,
   NotebookPen,
@@ -34,6 +35,11 @@ import {
   type Item,
   type ResultRow,
 } from "../shared/model.ts";
+import {
+  treeSortLabels,
+  treeSortRules,
+  type TreeSortRule,
+} from "../shared/tree-order.ts";
 import { post, request } from "./api.ts";
 import { workspace } from "./workspace.ts";
 import {
@@ -43,7 +49,7 @@ import {
   Section,
   Segmented,
 } from "./components/primitives.tsx";
-import { Rows, dateDragType, taskDragType } from "./components/row.tsx";
+import { Rows } from "./components/row.tsx";
 import { attentionRows, eventsFor, reminders } from "./selectors.ts";
 import { useResource } from "./resource.ts";
 import { InboxRecords, Records } from "./components/records.tsx";
@@ -54,6 +60,8 @@ export interface RowOptions {
   path?: string;
   context?: "list" | "tree" | "history" | "schedule";
   eventFields?: DateField[];
+  dropDate?: string;
+  orderable?: boolean;
   depth?: number;
   expanded?: boolean;
   expand?: () => void;
@@ -98,7 +106,6 @@ export function Plan({
   inbox,
   later,
   setLater,
-  move,
   inboxOnly,
   recordCount,
   timezone,
@@ -110,7 +117,6 @@ export function Plan({
   inbox: () => void;
   later: boolean;
   setLater: (show: boolean) => void;
-  move: (id: string, attention: Attention) => void;
   inboxOnly?: boolean;
   recordCount: number;
   timezone: string;
@@ -178,7 +184,7 @@ export function Plan({
           );
     return (
       <Section
-        title={labels.attention[name]}
+        title={name === "inbox" ? "待整理事项" : labels.attention[name]}
         count={itemsInGroup.length}
         open={open}
         toggle={toggle}
@@ -187,12 +193,7 @@ export function Plan({
           if (!open) toggle();
           setAdded(name);
         }}
-        onDrop={(event) => {
-          if (!event.dataTransfer.types.includes(taskDragType)) return;
-          event.preventDefault();
-          const id = event.dataTransfer.getData(taskDragType);
-          if (id) move(id, name);
-        }}
+        dropAttention={name}
       >
         <List items={visible} row={row} empty={empty} />
         {added === name && (
@@ -209,27 +210,42 @@ export function Plan({
         <InboxRecords
           timezone={timezone}
           open={openRecord}
-          legacy={group(
+          inboxItems={group(
             "inbox",
             recordCount ? "暂无待整理事项。" : "暂无待整理事项。新想法随时记。",
           )}
         />
       ) : (
         <>
-          {incoming.length + recordCount > 0 && (
-            <button type="button" className="inbox-entry" onClick={inbox}>
+          {incoming.length > 0 && (
+            <button
+              type="button"
+              className="inbox-entry"
+              data-drop-attention="inbox"
+              onClick={inbox}
+            >
               <NotebookPen />
               <span>{labels.inbox}</span>
-              <strong>{incoming.length + recordCount} 项</strong>待整理
+              <strong>{incoming.length} 项</strong>待整理事项
               <ChevronRight />
             </button>
           )}
           {group("now", "当前没有事项。把准备投入精力的事安排到这里。")}
           {!!attention.length && (
             <Section title="需要留意" count={attention.length}>
-              <List items={attention} row={row} empty="" />
+              <List
+                items={attention}
+                row={(item) => row(item, { orderable: false })}
+                empty=""
+              />
             </Section>
           )}
+          <Records
+            scope="home"
+            timezone={timezone}
+            open={openRecord}
+            empty={false}
+          />
           {group("next", "接下来准备做什么？")}
           {group("later", "以后再考虑的事项会出现在这里。")}
         </>
@@ -237,6 +253,12 @@ export function Plan({
     </>
   );
 }
+
+const treeSortHints: Record<TreeSortRule, string> = {
+  title: "拼音与字母",
+  createdAt: "最新在前",
+  plannedDate: "最早在前",
+};
 
 export function Tree({
   root,
@@ -247,6 +269,7 @@ export function Tree({
   row,
   focus,
   reset,
+  sort,
 }: {
   root?: Item;
   groups: ReadonlyMap<string | null, Item[]>;
@@ -256,12 +279,27 @@ export function Tree({
   row: RenderRow;
   focus: (id: string) => void;
   reset: () => void;
+  sort: (parentId: string | null, rule: TreeSortRule) => void;
 }) {
   const [adding, setAdding] = useState<string | null>(null);
   const [ended, setEnded] = useState(new Set<string>());
   const [limit, setLimit] = useState(100);
+  const sortMenu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      const menu = sortMenu.current;
+      if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, []);
   const roots = root ? [root] : (groups.get(null) ?? []).filter(active);
   let visible = 0;
+
+  function closeSortMenu(menu: HTMLDetailsElement) {
+    menu.open = false;
+    menu.querySelector("summary")?.focus({ preventScroll: true });
+  }
 
   function add(id?: string) {
     const target = id ?? "";
@@ -360,6 +398,41 @@ export function Tree({
         title={root ? "当前分支" : "事项树"}
         count={roots.length}
         add={() => setAdding(root?.id ?? "")}
+        actions={
+          (root ? active(root) : roots.length > 0) && (
+            <details
+              ref={sortMenu}
+              className="row-menu tree-sort"
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && event.currentTarget.open) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeSortMenu(event.currentTarget);
+                }
+              }}
+            >
+              <summary className="button quiet">
+                <ArrowDownUp />
+                {root ? "分支排序" : "排序"}
+              </summary>
+              <div className="popup">
+                {treeSortRules.map((rule) => (
+                  <button
+                    key={rule}
+                    type="button"
+                    onClick={() => {
+                      if (sortMenu.current) closeSortMenu(sortMenu.current);
+                      sort(root?.id ?? null, rule);
+                    }}
+                  >
+                    按{treeSortLabels[rule]}
+                    <small>{treeSortHints[rule]}</small>
+                  </button>
+                ))}
+              </div>
+            </details>
+          )
+        }
       >
         <Rows>
           {roots.length ? (
@@ -394,7 +467,6 @@ export function Schedule({
   items,
   today,
   row,
-  changeDate,
   mobile,
   timelineOpen,
   timelineEdit,
@@ -402,7 +474,6 @@ export function Schedule({
   items: ReadonlyMap<string, Item>;
   today: string;
   row: RenderRow;
-  changeDate: (item: Item, key: DateField, date: string) => void;
   mobile: boolean;
   timelineOpen: (item: Item) => void;
   timelineEdit: (item: Item, field: DateField) => void;
@@ -435,8 +506,17 @@ export function Schedule({
   const [far, setFar] = useState(14);
   const dates = useMemo(() => eventsFor(items), [items]);
   const byDate = (date: string) => Array.from(dates.get(date)?.values() ?? []);
+  const month = selected.slice(0, 7);
+  const monthDates =
+    mode === "month"
+      ? [...dates].filter(([date]) => date.startsWith(month))
+      : [];
   const render = (event: ReturnType<typeof byDate>[number]) =>
-    row(event.item, { context: "schedule", eventFields: event.fields });
+    row(event.item, {
+      context: "schedule",
+      eventFields: event.fields,
+      dropDate: event.date,
+    });
   const past = Array.from(dates)
     .filter(([date]) => date < today)
     .flatMap(([, events]) => [...events.values()]);
@@ -468,15 +548,6 @@ export function Schedule({
   const visible = [...dates].filter(
     ([date]) => date >= selected && date <= addDays(selected, far - 1),
   );
-  const drop = (event: React.DragEvent, date: string) => {
-    const data = event.dataTransfer.getData(dateDragType);
-    if (!data) return;
-    event.preventDefault();
-    const value = JSON.parse(data) as { id: string; field: DateField };
-    const item = items.get(value.id);
-    if (item) changeDate(item, value.field, date);
-  };
-
   return (
     <>
       <div className="view-tools">
@@ -561,19 +632,13 @@ export function Schedule({
             ).map((date) => (
               <button
                 type="button"
-                className={
-                  date.slice(0, 7) === selected.slice(0, 7) ? "" : "muted"
-                }
+                className={date.startsWith(month) ? "" : "muted"}
                 key={date}
                 aria-label={prettyDate(date)}
                 aria-pressed={selected === date}
                 data-calendar-date={date}
+                data-drop-date={date}
                 onClick={() => select(date)}
-                onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes(dateDragType))
-                    event.preventDefault();
-                }}
-                onDrop={(event) => drop(event, date)}
                 onKeyDown={(event) => {
                   const shifts = {
                     ArrowLeft: -1,
@@ -607,6 +672,7 @@ export function Schedule({
           <Section
             title={selected === today ? "今天" : prettyDate(selected)}
             count={byDate(selected).length}
+            dropDate={selected}
           >
             <Rows>
               {byDate(selected).length ? (
@@ -615,6 +681,37 @@ export function Schedule({
                 <Empty>这一天没有已安排事项。</Empty>
               )}
             </Rows>
+          </Section>
+          <Section
+            title="当月日程"
+            count={monthDates.reduce(
+              (total, [, events]) => total + events.size,
+              0,
+            )}
+          >
+            <div className="month-agenda">
+              {monthDates.length ? (
+                monthDates.map(([date, events]) => (
+                  <div
+                    key={date}
+                    className="month-agenda-day"
+                    data-drop-date={date}
+                  >
+                    <h3>
+                      <time dateTime={date}>
+                        {prettyDate(date, {
+                          year: undefined,
+                          weekday: "short",
+                        })}
+                      </time>
+                    </h3>
+                    <Rows>{[...events.values()].map(render)}</Rows>
+                  </div>
+                ))
+              ) : (
+                <Empty>这个月没有已安排事项。</Empty>
+              )}
+            </div>
           </Section>
         </>
       ) : (
@@ -645,7 +742,7 @@ export function Schedule({
                   key={date}
                   title={date === today ? "今天" : prettyDate(date)}
                   count={filtered.length}
-                  onDrop={(event) => drop(event, date)}
+                  dropDate={date}
                 >
                   <Rows>{filtered.map(render)}</Rows>
                 </Section>

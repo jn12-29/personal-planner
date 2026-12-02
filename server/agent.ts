@@ -43,7 +43,7 @@ export function agentRoutes(
       reads: [
         "/workspace?scope=active|inbox&limit=50&offset=0",
         "/items/:id",
-        "/records?scope=active|inbox|trash&q=&item=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=30&offset=0",
+        "/records?scope=active|inbox|home|trash&q=&item=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=30&offset=0",
         "/records/:id",
         "/search?q=&type=item|record|all&scope=active|history|trash&offset=0",
         "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID",
@@ -52,6 +52,9 @@ export function agentRoutes(
         "/changes/current",
         "/changes/:id",
       ].map((path) => prefix + path),
+      prepares: {
+        changes: { path: prefix + "/changes/prepare", schema: "changePrepare" },
+      },
       writes: {
         preview: { path: prefix + "/preview", schema: "batch" },
         apply: { path: prefix + "/apply", schema: "batch" },
