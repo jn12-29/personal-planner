@@ -234,7 +234,12 @@ function bulk(m: Mutation, payload: Extract<ParsedPayload, { kind: "bulk" }>) {
   return "已处理 " + accepted.length + " 个所选事项";
 }
 
-function apply(m: Mutation, envelope: CommandEnvelope, expiration: string) {
+function apply(
+  m: Mutation,
+  envelope: CommandEnvelope,
+  expiration: string,
+  onChangedAction?: (index: number) => void,
+) {
   const payload = envelope.payload;
   if (
     payload.kind === "undo" ||
@@ -244,10 +249,12 @@ function apply(m: Mutation, envelope: CommandEnvelope, expiration: string) {
     return undo(m, envelope, payload, expiration);
   if (payload.kind === "agentBatch") {
     payload.actions.forEach((action, actionIndex) => {
+      const before = m.changesMade;
       try {
         if (action.kind.startsWith("record"))
           applyRecord(m, action as RecordCommand, "agent");
         else applyItem(m, action as SingleCommand);
+        if (m.changesMade !== before) onChangedAction?.(actionIndex);
       } catch (error) {
         if (error instanceof PlannerError)
           error.details.actionIndex = actionIndex;
@@ -314,12 +321,20 @@ export function runAgentCommand(
   route: "preview" | "apply" | "undo",
   request: unknown,
   observe?: (result: CommandResult, changes: MutationLog) => void,
+  onChangedAction?: (index: number) => void,
 ) {
   const envelope =
     route === "undo"
       ? parseCommand(agentUndoSchema, request)
       : parseCommand(agentBatchSchema, request);
-  return executeCommand(db, envelope, new Date(), route === "preview", observe);
+  return executeCommand(
+    db,
+    envelope,
+    new Date(),
+    route === "preview",
+    observe,
+    onChangedAction,
+  );
 }
 
 function parseCommand<T>(schema: z.ZodType<T>, request: unknown): T {
@@ -338,6 +353,7 @@ function executeCommand(
   now: Date,
   preview = false,
   observe?: (result: CommandResult, changes: MutationLog) => void,
+  onChangedAction?: (index: number) => void,
 ): CommandResult {
   const payload = envelope.payload;
   const hash = createHash("sha256")
@@ -407,7 +423,7 @@ function executeCommand(
           value.slice(20),
         ].join("-");
       });
-      const message = apply(m, envelope, expiration);
+      const message = apply(m, envelope, expiration, onChangedAction);
       m.assertInvariants();
       const hasChange =
         m.itemChanges.size ||

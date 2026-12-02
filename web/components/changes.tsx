@@ -5,21 +5,21 @@ import {
   itemPath,
   labels,
   periods,
-  uuid,
+  type CommandError,
   type CommandResult,
   type Head,
 } from "../../shared/model.ts";
 import type {
-  ChangeDifference,
-  ChangeDraft,
   ChangeEdit,
   ChangeField,
-  ChangeSelection,
   ChangeSet,
   EditKey,
   EditValue,
 } from "../../shared/change-sets.ts";
-import { post, RequestError, request } from "../api.ts";
+import { post } from "../api.ts";
+import { useChangeReviewSync } from "./change-review-sync.ts";
+import { ChangeTimeline } from "./change-timeline.tsx";
+import { BranchFilter, choicePath, type ItemChoice } from "./branch-filter.tsx";
 import { useResource } from "../resource.ts";
 import { useWorkspace, workspace } from "../workspace.ts";
 import { Confirm, Modal } from "./primitives.tsx";
@@ -44,12 +44,6 @@ type Staged = Omit<ChangeSet, "before"> & {
   }[];
   workspace: Head;
 };
-type Preview = CommandResult & {
-  selected: string[];
-  required: string[];
-  changes: ChangeDifference[];
-  draftRevision: number;
-};
 const captions: Record<EditKey, string> = {
   title: "标题",
   notes: "备注",
@@ -62,6 +56,8 @@ const captions: Record<EditKey, string> = {
   occurredOn: "发生日期",
   triaged: "已整理",
   role: "关联方式",
+  itemId: "关联事项",
+  links: "关联事项",
   period: "重复周期",
   interval: "重复间隔",
   endDate: "重复截止",
@@ -138,6 +134,14 @@ export function AgentSettings() {
       </p>
       <a
         className="button quiet"
+        href="https://github.com/jn12-29/personal-planner/releases"
+        target="_blank"
+        rel="noreferrer"
+      >
+        CLI 发布页
+      </a>
+      <a
+        className="button quiet"
         href="/api/agent/v1/memory.md"
         download="memory.md"
       >
@@ -145,31 +149,6 @@ export function AgentSettings() {
       </a>
     </section>
   );
-}
-
-function similar(a: ChangeDraft, b: ChangeDraft) {
-  return (
-    JSON.stringify([a.selected, a.edits]) ===
-    JSON.stringify([b.selected, b.edits])
-  );
-}
-const draftKey = (id: string) => "planner-change-draft:" + id;
-function readDraft(set: Staged): ChangeDraft {
-  try {
-    const saved = localStorage.getItem(draftKey(set.file.id));
-    return saved ? (JSON.parse(saved) as ChangeDraft) : set.draft;
-  } catch {
-    return set.draft;
-  }
-}
-function persist(id: string, draft?: ChangeDraft) {
-  try {
-    if (draft) localStorage.setItem(draftKey(id), JSON.stringify(draft));
-    else localStorage.removeItem(draftKey(id));
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 const enumChoices: Partial<
@@ -205,7 +184,82 @@ const dateKeys: EditKey[] = [
   "occurredOn",
   "endDate",
 ];
-const itemKeys: EditKey[] = ["parentId", "beforeId"];
+const itemKeys: EditKey[] = ["parentId", "beforeId", "itemId"];
+
+const different = (field: ChangeField) =>
+  Array.isArray(field.original)
+    ? field.original.length > 0
+    : field.original !== field.current;
+
+function RecordLinks({
+  value,
+  items,
+  set,
+}: {
+  value: Extract<EditValue, unknown[]>;
+  items: ReadonlyMap<string, ItemChoice>;
+  set: (value: EditValue) => void;
+}) {
+  const choices = (except?: string) =>
+    new Map(
+      [...items].filter(
+        ([id]) => id === except || !value.some((link) => link.itemId === id),
+      ),
+    );
+  return (
+    <div className="change-links">
+      {value.map((link, index) => (
+        <div className="change-link" key={link.itemId}>
+          <BranchFilter
+            items={choices(link.itemId)}
+            value={link.itemId}
+            label={"更换关联事项 " + (index + 1)}
+            clearLabel={null}
+            change={(itemId) =>
+              set(
+                value.map((row, i) => (i === index ? { ...row, itemId } : row)),
+              )
+            }
+          />
+          <select
+            aria-label={"关联角色 " + (index + 1)}
+            value={link.role}
+            onChange={(event) =>
+              set(
+                value.map((row, i) =>
+                  i === index
+                    ? {
+                        ...row,
+                        role: event.target.value as "related" | "source",
+                      }
+                    : row,
+                ),
+              )
+            }
+          >
+            <option value="related">关联</option>
+            <option value="source">派生来源</option>
+          </select>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => set(value.filter((row) => row !== link))}
+          >
+            移除此拟议关联
+          </button>
+        </div>
+      ))}
+      <BranchFilter
+        items={choices()}
+        value=""
+        label="添加关联事项"
+        emptyLabel="添加关联事项"
+        clearLabel={null}
+        change={(itemId) => set([...value, { itemId, role: "related" }])}
+      />
+    </div>
+  );
+}
 
 function Field({
   field,
@@ -213,14 +267,17 @@ function Field({
   onEdit,
   onReset,
   error,
+  items,
+  entityId,
 }: {
   field: ChangeField;
   edit?: ChangeEdit;
-  onEdit: (value: EditValue, keep?: boolean) => void;
+  onEdit: (value: EditValue, keep?: boolean, confirmedBase?: EditValue) => void;
   onReset: () => void;
-  error?: string;
+  error?: CommandError;
+  items: ReadonlyMap<string, ItemChoice>;
+  entityId: string;
 }) {
-  const state = useWorkspace();
   const [editing, setEditing] = useState(false);
   const { key } = field;
   const final = edit
@@ -231,8 +288,20 @@ function Field({
   const text = (value: EditValue) => {
     if (value === null || value === "")
       return key === "parentId" ? "根层" : "无";
-    if (itemKeys.includes(key))
-      return state.items.get(String(value))?.title ?? String(value);
+    const itemName = (id: string) => {
+      const item = items.get(id);
+      return item ? choicePath(item, items) : "事项不可用";
+    };
+    if (Array.isArray(value))
+      return value.length
+        ? value
+            .map(
+              ({ itemId, role }) =>
+                itemName(itemId) + (role === "source" ? "（派生来源）" : ""),
+            )
+            .join("、")
+        : "无";
+    if (itemKeys.includes(key)) return itemName(String(value));
     if (typeof value === "boolean") return value ? "是" : "否";
     return (
       enumChoices[key]?.find((choice) => choice.value === value)?.label ??
@@ -242,7 +311,8 @@ function Field({
   const choices = enumChoices[key];
   const label = captions[key];
   const stringValue = String(final ?? "");
-  const set = (value: EditValue) => onEdit(value);
+  const set = (value: EditValue) => onEdit(value, false, edit?.confirmedBase);
+  const conflict = error?.fieldValues;
   return (
     <div className={"change-field" + (error ? " invalid" : "")}>
       <strong>{label}</strong>
@@ -280,25 +350,34 @@ function Field({
             value={stringValue}
             onChange={(e) => set(e.target.value)}
           />
+        ) : key === "links" ? (
+          <RecordLinks
+            items={items}
+            value={Array.isArray(final) ? final : []}
+            set={set}
+          />
         ) : itemKeys.includes(key) ? (
-          <select
-            aria-label={label}
-            autoFocus
+          <BranchFilter
+            items={new Map([...items].filter(([id]) => id !== entityId))}
             value={stringValue}
-            onChange={(e) => set(e.target.value || null)}
-          >
-            <option value="">{key === "parentId" ? "根层" : "末尾"}</option>
-            {final && !state.items.has(stringValue) && (
-              <option value={stringValue}>{stringValue}</option>
-            )}
-            {[...state.items.values()]
-              .filter((item) => !item.deletedAt && !item.endedAt)
-              .map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title}
-                </option>
-              ))}
-          </select>
+            label={label}
+            emptyLabel={
+              key === "parentId"
+                ? "根层"
+                : key === "beforeId"
+                  ? "末尾"
+                  : "选择事项"
+            }
+            clearLabel={
+              key === "parentId"
+                ? "移到根层"
+                : key === "beforeId"
+                  ? "排到末尾"
+                  : null
+            }
+            initiallyOpen
+            change={(id) => set(id || null)}
+          />
         ) : choices ? (
           <select
             aria-label={label}
@@ -360,9 +439,26 @@ function Field({
           )}
         </div>
         {error && (
-          <p className="field-error" role="alert">
-            {error}
-          </p>
+          <div className="field-error" role="alert">
+            <p>{error.message}</p>
+            {conflict && (
+              <>
+                <p>
+                  生成时 {text(conflict.base ?? null)} · 服务器{" "}
+                  {text(conflict.current)} · 拟应用 {text(conflict.proposed)}
+                </p>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    onEdit(final, false, conflict.current);
+                    setEditing(true);
+                  }}
+                >
+                  以服务器值为基线重审
+                </button>
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -405,30 +501,41 @@ function ReviewChanges({
   const state = useWorkspace();
   const id = data.file.id;
   const path = root + "/" + id;
-  const [base, setBase] = useState(data.draft);
-  const [draft, setDraft] = useState(() => readDraft(data));
-  const [saving, setSaving] = useState(false);
-  const [draftError, setDraftError] = useState("");
-  const [conflict, setConflict] = useState(
-    () => readDraft(data).revision !== data.draft.revision,
-  );
-  const [saveFailed, setSaveFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [preview, setPreview] = useState<{
-    identity: ChangeSelection;
-    result: Preview;
-  }>();
-  const [problem, setProblem] = useState<RequestError>();
-  const [applying, setApplying] = useState(false);
   const [feedback, setFeedback] = useState<
     CommandResult & { appliedGroups: number }
   >();
   const [discard, setDiscard] = useState(false);
+  const [discardError, setDiscardError] = useState("");
   const [filter, setFilter] = useState<
     "all" | "selected" | "ignored" | "edited" | "conflict"
   >("all");
-  const client = useState(uuid)[0];
-  const dirty = !similar(draft, base);
+  const stale = data.file.epoch !== data.workspace.epoch;
+  const aware =
+    data.state === "open" && !feedback && state.epoch === data.file.epoch;
+  const sync = useChangeReviewSync({
+    id,
+    serverDraft: data.draft,
+    head: {
+      epoch: state.epoch ?? data.workspace.epoch,
+      revision: state.revision,
+    },
+    ready: aware && state.status === "ready",
+    open: data.state === "open" && !feedback,
+    refresh,
+  });
+  const {
+    draft,
+    base,
+    change: persisted,
+    dirty,
+    checking,
+    conflict,
+    applying,
+    uncertain,
+    preview,
+    problem,
+    failure,
+  } = sync;
   const desired = useMemo(
     () =>
       new Set(
@@ -442,140 +549,41 @@ function ReviewChanges({
     [draft.selected, data.groups],
   );
   const changed = new Set(draft.edits.map((edit) => edit.groupId));
-  const stale = data.file.epoch !== data.workspace.epoch;
-  const aware =
-    data.state === "open" && !feedback && state.epoch === data.file.epoch;
-  const persisted = (next: ChangeDraft) => {
-    setDraft(next);
-    setSaveFailed(false);
-    if (!persist(id, next))
-      setDraftError("本机无法保存更改，保持页面开启直到同步。");
-  };
+  const requires = (group: Staged["groups"][number]) =>
+    preview?.dependencies.find(({ groupId }) => groupId === group.id)
+      ?.requires ?? group.dependsOn;
+  const hasScheduleEdits = data.file.groups.some(
+    (group) =>
+      desired.has(group.id) &&
+      group.actions.some((action) =>
+        action.kind === "update"
+          ? Object.keys(action.fields).some((field) =>
+              ["plannedDate", "dueDate", "followupDate"].includes(field),
+            )
+          : !action.kind.startsWith("record"),
+      ),
+  );
 
-  useEffect(() => {
-    if (data.draft.revision <= base.revision || saving) return;
-    if (dirty || draft.revision !== base.revision) {
-      setConflict(true);
-      return;
-    }
-    setBase(data.draft);
-    setDraft(data.draft);
-    persist(id);
-  }, [data.draft, base.revision, dirty, draft.revision, id, saving]);
-
-  useEffect(() => {
-    if (
-      !aware ||
-      !dirty ||
-      saving ||
-      conflict ||
-      saveFailed ||
-      state.status !== "ready"
-    )
-      return;
-    const timer = window.setTimeout(() => {
-      setSaving(true);
-      setDraftError("");
-      void post<ChangeDraft>(path + "/draft", {
-        ...draft,
-        revision: base.revision,
-      })
-        .then((saved) => {
-          setBase(saved);
-          setDraft((latest) => {
-            const next = { ...latest, revision: saved.revision };
-            if (similar(next, saved)) persist(id);
-            else persist(id, next);
-            return next;
-          });
-          refresh();
-        })
-        .catch((error) => {
-          if (
-            error instanceof RequestError &&
-            error.info.code === "DRAFT_CHANGED"
-          ) {
-            setConflict(true);
-            refresh();
-          } else {
-            setDraftError((error as Error).message);
-            setSaveFailed(true);
-          }
-        })
-        .finally(() => setSaving(false));
-    }, 240);
-    return () => clearTimeout(timer);
-  }, [
-    aware,
-    base.revision,
-    conflict,
-    dirty,
-    draft,
-    id,
-    path,
-    refresh,
-    saveFailed,
-    saving,
-    state.status,
-  ]);
-
-  useEffect(() => {
-    setPreview(undefined);
-    setProblem(undefined);
-    if (
-      !aware ||
-      dirty ||
-      saving ||
-      conflict ||
-      !base.selected.length ||
-      !state.epoch ||
-      state.status !== "ready"
-    )
-      return;
-    const controller = new AbortController();
-    const identity = {
-      selected: base.selected,
-      clientId: client,
-      commandId: uuid(),
-      epoch: state.epoch,
-      baseRevision: state.revision,
-      draftRevision: base.revision,
-    };
-    void request<Preview>(path + "/preview", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(identity),
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!controller.signal.aborted) setPreview({ identity, result });
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted)
-          setProblem(
-            error instanceof RequestError
-              ? error
-              : new RequestError(503, {
-                  code: "NETWORK",
-                  message: "预览连接中断。",
-                }),
-          );
+  const availableItems = useMemo(() => {
+    const result = new Map<string, ItemChoice>(state.items);
+    for (const group of data.file.groups) {
+      if (!desired.has(group.id)) continue;
+      group.actions.forEach((action, index) => {
+        if (action.kind !== "create") return;
+        const values = draft.edits.filter(
+          (edit) => edit.groupId === group.id && edit.action === index,
+        );
+        const title = values.find((edit) => edit.key === "title")?.value;
+        const parent = values.find((edit) => edit.key === "parentId");
+        result.set(action.id, {
+          id: action.id,
+          title: typeof title === "string" && title ? title : action.title,
+          parentId: parent ? (parent.value as string | null) : action.parentId,
+        });
       });
-    return () => controller.abort();
-  }, [
-    attempt,
-    aware,
-    base,
-    client,
-    conflict,
-    dirty,
-    path,
-    saving,
-    state.epoch,
-    state.revision,
-    state.status,
-  ]);
-
+    }
+    return result;
+  }, [state.items, data.file.groups, draft.edits, desired]);
   function choose(id: string, accept: boolean) {
     const next = accept
       ? [...new Set([...draft.selected, id])]
@@ -593,6 +601,7 @@ function ReviewChanges({
     key: EditKey,
     value?: EditValue,
     keep?: boolean,
+    confirmedBase?: EditValue,
   ) {
     const edits = draft.edits.filter(
       (patch) =>
@@ -603,30 +612,21 @@ function ReviewChanges({
         ),
     );
     if (value !== undefined || keep)
-      edits.push({ groupId, action, key, value, keep });
+      edits.push({
+        groupId,
+        action,
+        key,
+        value,
+        keep,
+        ...(confirmedBase !== undefined && { confirmedBase }),
+      });
     persisted({ ...draft, edits });
   }
   async function apply() {
-    if (!preview || dirty || saving || applying) return;
-    setApplying(true);
-    try {
-      const outcome = await post<CommandResult>(
-        path + "/apply",
-        preview.identity,
-      );
-      setFeedback({
-        ...outcome,
-        appliedGroups: preview.result.selected.length,
-      });
-      persist(id);
-      void workspace.refresh();
+    const result = await sync.apply();
+    if (result?.applied) {
+      setFeedback({ ...result.applied, appliedGroups: result.appliedGroups! });
       refresh();
-    } catch (error) {
-      if (error instanceof RequestError) setProblem(error);
-      else setDraftError((error as Error).message);
-      await workspace.refresh();
-    } finally {
-      setApplying(false);
     }
   }
   const sections = Map.groupBy(data.groups, (group) => {
@@ -642,17 +642,28 @@ function ReviewChanges({
     }
     return "";
   });
-  const noChanges = problem?.info.code === "CHANGE_EMPTY";
+  const noChanges = problem?.code === "CHANGE_EMPTY";
   const applicationCount = noChanges
     ? 0
-    : (preview?.result.selected.length ?? desired.size);
+    : (preview?.selected.length ?? desired.size);
   const executedCount =
     feedback?.appliedGroups ?? data.execution?.groups.length;
-  function reviewField(groupId: string, action: number, field: ChangeField) {
+  const undoId =
+    data.state === "undone"
+      ? undefined
+      : (feedback?.undoId ?? data.execution?.undoId);
+  function reviewField(
+    groupId: string,
+    action: number,
+    entityId: string,
+    field: ChangeField,
+  ) {
     return (
       <Field
         key={field.key}
         field={field}
+        items={availableItems}
+        entityId={entityId}
         edit={draft.edits.find(
           (value) =>
             value.groupId === groupId &&
@@ -660,13 +671,15 @@ function ReviewChanges({
             value.key === field.key,
         )}
         error={
-          problem?.info.groupId === groupId &&
-          problem.info.actionIndex === action &&
-          problem.info.field === field.key
-            ? problem.message
+          problem?.groupId === groupId &&
+          problem?.actionIndex === action &&
+          problem?.field === field.key
+            ? problem
             : undefined
         }
-        onEdit={(value, keep) => edit(groupId, action, field.key, value, keep)}
+        onEdit={(value, keep, confirmedBase) =>
+          edit(groupId, action, field.key, value, keep, confirmedBase)
+        }
         onReset={() => edit(groupId, action, field.key)}
       />
     );
@@ -676,8 +689,7 @@ function ReviewChanges({
     (filter === "selected" && desired.has(group.id)) ||
     (filter === "ignored" && !desired.has(group.id)) ||
     (filter === "edited" && changed.has(group.id)) ||
-    (filter === "conflict" &&
-      (problem?.info.groupId === group.id || !!group.error));
+    (filter === "conflict" && (problem?.groupId === group.id || !!group.error));
   if (feedback || data.state !== "open")
     return (
       <div className="modal-body">
@@ -695,14 +707,14 @@ function ReviewChanges({
             组
           </p>
         )}
-        {feedback?.undoId && (
+        {undoId && (
           <button
             className="button quiet"
             onClick={async () => {
               if (
                 await workspace.enqueue({
                   kind: "agentUndo",
-                  targetId: feedback.undoId!,
+                  targetId: undoId,
                 })
               )
                 close();
@@ -716,7 +728,7 @@ function ReviewChanges({
 
   return (
     <>
-      <div className="modal-body change-review">
+      <div className="modal-body change-review" inert={applying || uncertain}>
         <header className="change-intro">
           <h3>{data.file.title}</h3>
           <p className="muted">
@@ -764,22 +776,13 @@ function ReviewChanges({
             <div className="detail-actions">
               <button
                 className="button quiet"
-                onClick={() => {
-                  setBase(data.draft);
-                  setDraft(data.draft);
-                  persist(id);
-                  setConflict(false);
-                }}
+                onClick={() => sync.resolve(true)}
               >
                 使用服务器草稿
               </button>
               <button
                 className="button quiet"
-                onClick={() => {
-                  setBase(data.draft);
-                  persisted({ ...draft, revision: data.draft.revision });
-                  setConflict(false);
-                }}
+                onClick={() => sync.resolve(false)}
               >
                 重新提交本机草稿
               </button>
@@ -862,8 +865,7 @@ function ReviewChanges({
                       <span className="record-meta">
                         {desired.has(group.id)
                           ? noChanges ||
-                            (preview &&
-                              !preview.result.selected.includes(group.id))
+                            (preview && !preview.selected.includes(group.id))
                             ? "无变更"
                             : "待应用"
                           : "已忽略"}
@@ -877,10 +879,10 @@ function ReviewChanges({
                         <p>{group.reason}</p>
                       </details>
                     )}
-                    {!!group.dependsOn.length && (
+                    {!!requires(group).length && (
                       <p className="muted">
                         需要同时应用{" "}
-                        {group.dependsOn
+                        {requires(group)
                           .map(
                             (dep) =>
                               data.groups.find((value) => value.id === dep)
@@ -924,13 +926,16 @@ function ReviewChanges({
                           )}
                         </h4>
                         {member.fields
-                          .filter((field) => field.original !== field.current)
+                          .filter((field) => different(field))
                           .map((field) =>
-                            reviewField(group.id, member.index, field),
+                            reviewField(
+                              group.id,
+                              member.index,
+                              member.id,
+                              field,
+                            ),
                           )}
-                        {member.fields.some(
-                          (field) => field.original === field.current,
-                        ) && (
+                        {member.fields.some((field) => !different(field)) && (
                           <OtherFields
                             edited={draft.edits.some(
                               (value) =>
@@ -939,16 +944,19 @@ function ReviewChanges({
                                 member.fields.some(
                                   (field) =>
                                     field.key === value.key &&
-                                    field.original === field.current,
+                                    !different(field),
                                 ),
                             )}
                           >
                             {member.fields
-                              .filter(
-                                (field) => field.original === field.current,
-                              )
+                              .filter((field) => !different(field))
                               .map((field) =>
-                                reviewField(group.id, member.index, field),
+                                reviewField(
+                                  group.id,
+                                  member.index,
+                                  member.id,
+                                  field,
+                                ),
                               )}
                           </OtherFields>
                         )}
@@ -959,10 +967,19 @@ function ReviewChanges({
               </section>
             ),
         )}
-        {preview && preview.result.changes.length > 0 && (
+        <ChangeTimeline
+          preview={preview}
+          checking={
+            hasScheduleEdits &&
+            (!sync.current ||
+              (!!preview && preview.baseRevision !== state.revision)) &&
+            !uncertain
+          }
+        />
+        {preview && preview.changes.length > 0 && (
           <details className="change-effect">
             <summary>本次所选的实际差异</summary>
-            {preview.result.changes.map((change) => (
+            {preview.changes.map((change) => (
               <div key={change.type + change.id}>
                 <strong>{change.title}</strong>
                 {change.fields.map((field) => (
@@ -979,22 +996,19 @@ function ReviewChanges({
             {problem.message}
           </p>
         )}
-        {draftError && (
+        {discardError && (
           <p className="field-error" role="alert">
-            {draftError}
+            {discardError}
           </p>
         )}
-        {saveFailed && (
-          <button className="button quiet" onClick={() => setSaveFailed(false)}>
-            重试同步草稿
-          </button>
+        {failure && !uncertain && (
+          <p className="field-error" role="alert">
+            {failure.message}
+          </p>
         )}
-        {problem?.info.code === "NETWORK" && (
-          <button
-            className="button quiet"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
-            重试读取差异
+        {failure?.code === "NETWORK" && !uncertain && (
+          <button className="button quiet" onClick={sync.retry}>
+            重试同步草稿
           </button>
         )}
       </div>
@@ -1002,25 +1016,35 @@ function ReviewChanges({
         <span role="status">
           应用 {applicationCount} 组 · 忽略{" "}
           {data.groups.length - applicationCount} 组 · 编辑 {changed.size} 组
-          {dirty || saving ? " · 同步草稿中…" : ""}
+          {uncertain && !applying
+            ? " · 等待核对提交结果"
+            : dirty || checking
+              ? " · 等待最新校验"
+              : ""}
         </span>
-        <button className="button quiet" onClick={() => setDiscard(true)}>
+        <button
+          className="button quiet"
+          disabled={applying || uncertain || checking || conflict}
+          onClick={() => setDiscard(true)}
+        >
           放弃文件
         </button>
         <button
           className="button primary"
           disabled={
             !aware ||
-            !preview?.result.changes.length ||
+            state.status !== "ready" ||
             applying ||
-            dirty ||
-            saving ||
             conflict ||
-            !!problem
+            (!uncertain && (!desired.size || !!problem))
           }
           onClick={() => void apply()}
         >
-          {applying ? "正在应用…" : `应用所选变更（${applicationCount}）`}
+          {applying
+            ? "正在应用…"
+            : uncertain
+              ? "核对上次提交"
+              : `应用所选变更（${applicationCount}）`}
         </button>
       </footer>
       {discard && (
@@ -1032,10 +1056,9 @@ function ReviewChanges({
           confirm={async () => {
             try {
               await post(path + "/discard", { draftRevision: base.revision });
-              persist(id);
               close();
             } catch (error) {
-              setDraftError((error as Error).message);
+              setDiscardError((error as Error).message);
               setDiscard(false);
             }
           }}

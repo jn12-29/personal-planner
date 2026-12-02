@@ -9,6 +9,7 @@ import {
   changeDraftSchema,
   changeLoadSchema,
   changeSelectionSchema,
+  changeReviewSchema,
   editableKeys,
   riskyChange,
   type AgentAction,
@@ -19,6 +20,7 @@ import {
   type ChangeSelection,
   type ChangeSet,
   type ChangeDifference,
+  type ChangeReviewResponse,
   type EditValue,
 } from "../shared/change-sets.ts";
 import { head, getItem, transaction } from "./db.ts";
@@ -26,6 +28,7 @@ import { runAgentCommand, semantic } from "./commands.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
 import type { MutationLog } from "./mutation.ts";
 import { getRecord, recordSemantic } from "./records.ts";
+import { captureStructure, checkStructure } from "./change-conflicts.ts";
 
 export function writeChangeSet(db: DatabaseSync, entry: ChangeSet) {
   db.prepare(
@@ -81,20 +84,41 @@ export function dependencies(file: ChangeFile, selected: string[]) {
   return groups;
 }
 
-function checkSources(db: DatabaseSync, file: ChangeFile) {
-  for (const ref of file.refs) {
+function checkSources(
+  db: DatabaseSync,
+  file: ChangeFile,
+  groups: ChangeGroup[],
+) {
+  for (const { ref, groupId } of [
+    ...file.refs.map((ref) => ({ ref, groupId: undefined })),
+    ...groups.flatMap((group) =>
+      (group.refs ?? []).map((ref) => ({ ref, groupId: group.id })),
+    ),
+  ]) {
     const source =
       ref.type === "item" ? getItem(db, ref.id) : getRecord(db, ref.id);
     if (!source || source.deletedAt || source.revision !== ref.revision)
-      conflict("SOURCE_CHANGED", "引用的来源已变动，请重新读取后生成。");
+      conflict("SOURCE_CHANGED", "引用的来源已变动，请重新读取后生成。", {
+        groupId,
+      });
   }
 }
 
-function inspect(db: DatabaseSync, command: unknown) {
+function inspect(
+  db: DatabaseSync,
+  command: unknown,
+  changed?: (index: number) => void,
+) {
   let log: MutationLog | undefined;
-  const result = runAgentCommand(db, "preview", command, (_result, changes) => {
-    log = changes;
-  });
+  const result = runAgentCommand(
+    db,
+    "preview",
+    command,
+    (_result, changes) => {
+      log = changes;
+    },
+    changed,
+  );
   return { result, log: log! };
 }
 
@@ -144,19 +168,39 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
   const now = head(db);
   if (file.epoch !== now.epoch)
     conflict("WORKSPACE_RESET", "文件属于另一个工作区版本。");
-  if (file.baseRevision !== now.revision)
-    conflict("REVISION_CHANGED", "文件依据的工作区已更新。请重新读取后生成。", {
-      revision: now.revision,
-    });
+  if (
+    file.baseRevision > now.revision ||
+    (file.baseRevision !== now.revision &&
+      file.groups.some((group) =>
+        group.actions.some(
+          (action) =>
+            (action.kind !== "update" && action.kind !== "recordUpdate") ||
+            Object.keys(action.fields).some((key) => !(key in action.base)) ||
+            (action.kind === "update" &&
+              ("plannedDate" in action.fields ||
+                "followupDate" in action.fields) &&
+              (getItem(db, action.id)?.seriesId != null ||
+                "followupDate" in action.fields)),
+        ),
+      ))
+  )
+    conflict(
+      "REVISION_CHANGED",
+      "文件缺少能重新校验结构的依据，请读取最新工作区后生成。",
+      {
+        revision: now.revision,
+      },
+    );
   const open = activeChangeSet(db);
   if (open && !replace)
     conflict("CHANGE_ALREADY_OPEN", "已有一份待审阅文件，可先处理或显式替换。");
   if (file.groups.reduce((sum, group) => sum + group.actions.length, 0) > 100)
     reject("INVALID_CHANGE_FILE", "一份文件最多有 100 个操作。");
-  checkSources(db, file);
+  checkSources(db, file, file.groups);
   const before: ChangeSet["before"] = {};
   for (const group of file.groups) {
     const resolved = dependencies(file, [group.id]);
+    const originalActions = resolved.flatMap((value) => value.actions);
     const { log } = inspect(
       db,
       toEnvelope(
@@ -167,10 +211,13 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
           epoch: now.epoch,
           baseRevision: now.revision,
         },
-        resolved.flatMap((value) => value.actions),
+        originalActions,
       ),
     );
-    before[group.id] = logBefore(log);
+    before[group.id] = [
+      ...logBefore(log),
+      ...captureStructure(db, originalActions),
+    ];
   }
   const retimes = file.groups
     .flatMap((group) => group.actions)
@@ -253,6 +300,7 @@ function plain(value: unknown): EditValue {
 function originalValue(action: AgentAction, key: ChangeEdit["key"]): EditValue {
   if (action.kind === "update" || action.kind === "recordUpdate")
     return plain(props(action.fields)[key]);
+  if (action.kind === "recordCreate" && key === "links") return action.links;
   if (action.kind === "repeat") return plain(props(action.rule)[key]);
   if (action.kind === "create" && key === "attention")
     return action.attention ?? (action.parentId ? "none" : "inbox");
@@ -275,6 +323,7 @@ function currentValue(
     return current && "recurrence" in current
       ? plain(props(current.recurrence)[key])
       : null;
+  if (action.kind === "recordLink" && key === "itemId") return null;
   if (action.kind === "recordLink")
     return current && "links" in current
       ? (current.links.find((link) => link.itemId === action.itemId)?.role ??
@@ -284,7 +333,7 @@ function currentValue(
 }
 
 function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
-  const actions: AgentAction[] = [];
+  const actions: { action: AgentAction; index: number }[] = [];
   group.actions.forEach((original, index) => {
     const relevant = edits.filter(
       (edit) => edit.groupId === group.id && edit.action === index,
@@ -294,12 +343,16 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
     const newDates: Record<string, EditValue> = {};
     let skip = false;
     for (const edit of relevant) {
-      const { key, value, keep } = edit;
+      const { key, value, keep, confirmedBase } = edit;
       if (draft.kind === "update" || draft.kind === "recordUpdate") {
         if (keep) {
           delete props(draft.fields)[key];
           delete props(draft.base)[key];
-        } else props(draft.fields)[key] = value;
+        } else {
+          props(draft.fields)[key] = value;
+          if (confirmedBase !== undefined)
+            props(draft.base)[key] = confirmedBase;
+        }
       } else if (
         draft.kind === "create" &&
         (key === "plannedDate" || key === "dueDate")
@@ -347,9 +400,11 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
       reject("INVALID_CHANGE_VALUE", "「" + group.title + "」中的字段无效。", {
         groupId: group.id,
         actionIndex: index,
-        field: relevant.at(-1)?.key,
+        field:
+          valid.error.issues[0]?.path.at(-1)?.toString() ??
+          relevant.at(-1)?.key,
       });
-    actions.push(valid.data);
+    actions.push({ action: valid.data, index });
     if (Object.keys(newDates).length) {
       const update = agentActionSchema.safeParse({
         kind: "update",
@@ -369,7 +424,7 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
             field: Object.keys(newDates)[0],
           },
         );
-      actions.push(update.data);
+      actions.push({ action: update.data, index });
     }
   });
   return actions;
@@ -398,11 +453,16 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
           key,
           original: originalValue(action, key),
           current: currentValue(db, action, key),
+          base:
+            action.kind === "update" || action.kind === "recordUpdate"
+              ? plain(props(action.base)[key])
+              : undefined,
           canKeep:
-            action.kind === "update" ||
-            action.kind === "recordUpdate" ||
-            action.kind === "move" ||
-            action.kind === "recordLink",
+            key !== "itemId" &&
+            (action.kind === "update" ||
+              action.kind === "recordUpdate" ||
+              action.kind === "move" ||
+              action.kind === "recordLink"),
         }));
       return {
         index,
@@ -423,7 +483,7 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
     let final: AgentAction[] = [];
     let error: string | undefined;
     try {
-      final = compile(db, group, set.draft.edits);
+      final = compile(db, group, set.draft.edits).map(({ action }) => action);
     } catch (caught) {
       error = (caught as Error).message;
     }
@@ -449,11 +509,106 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
   };
 }
 
+function actionTargets(action: AgentAction): string[] {
+  return [
+    ...(action.kind !== "create" && !action.kind.startsWith("record")
+      ? [action.id]
+      : []),
+    ...("parentId" in action && action.parentId ? [action.parentId] : []),
+    ...(action.kind === "move" && action.beforeId ? [action.beforeId] : []),
+    ...(action.kind === "recordCreate"
+      ? action.links.map(({ itemId }) => itemId)
+      : []),
+    ...(action.kind === "recordLink" && action.role ? [action.itemId] : []),
+  ];
+}
+
+function reviewPlan(db: DatabaseSync, set: ChangeSet, selected: string[]) {
+  const resolved = dependencies(set.file, selected);
+  const compiled = new Map(
+    resolved.map((group) => [group.id, compile(db, group, set.draft.edits)]),
+  );
+  const newItems = new Map<string, string>();
+  for (const group of set.file.groups)
+    for (const action of group.actions) {
+      if (action.kind === "create") newItems.set(action.id, group.id);
+      if (action.kind === "copy") newItems.set(action.newId, group.id);
+    }
+  const edges = new Map(
+    resolved.map((group) => [group.id, new Set(group.dependsOn)]),
+  );
+  for (const group of resolved)
+    for (const { action, index } of compiled.get(group.id)!)
+      for (const id of actionTargets(action)) {
+        const owner = newItems.get(id);
+        if (!owner || owner === group.id) continue;
+        if (!compiled.has(owner)) {
+          const name = set.file.groups.find(
+            (candidate) => candidate.id === owner,
+          )!.title;
+          reject(
+            "CHANGE_DEPENDENCY",
+            `先选中「${name}」，或在此组改选其他事项。`,
+            { groupId: group.id, actionIndex: index },
+          );
+        }
+        edges.get(group.id)!.add(owner);
+      }
+  const plan = dependencies(
+    {
+      ...set.file,
+      groups: set.file.groups.map((group) => ({
+        ...group,
+        dependsOn: [...(edges.get(group.id) ?? group.dependsOn)],
+      })),
+    },
+    selected,
+  );
+  return plan.map((group) => ({ group, actions: compiled.get(group.id)! }));
+}
+
+function reportActionError(
+  error: unknown,
+  actions: { action: AgentAction; index: number; group: ChangeGroup }[],
+): never {
+  if (
+    error instanceof PlannerError &&
+    error.details.actionIndex !== undefined
+  ) {
+    const operation = actions[error.details.actionIndex];
+    if (operation) {
+      const { action, index, group } = operation;
+      error.details.groupId = group.id;
+      error.details.actionIndex = index;
+      const conflicts = error.details.conflicts ?? error.details.recordConflict;
+      if (
+        conflicts &&
+        (action.kind === "update" || action.kind === "recordUpdate")
+      ) {
+        const field = Object.keys(conflicts.fields)[0];
+        const original = group.actions[index];
+        error.details.field = field;
+        error.details.fieldValues = {
+          base: props("base" in original ? original.base : action.base)[
+            field
+          ] as string | number | boolean | null,
+          current: props(conflicts.fields)[field] as
+            string | number | boolean | null,
+          proposed: props(action.fields)[field] as
+            string | number | boolean | null,
+        };
+      }
+    }
+  }
+  throw error;
+}
+
 export function reviewChanges(
   db: DatabaseSync,
   id: string,
   input: unknown,
   apply: boolean,
+  submittedDraftRevision?: number,
 ) {
   const parsed = changeSelectionSchema.safeParse(input);
   if (!parsed.success) reject("CHANGE_SELECTION", "需明确选择要处理的变更组。");
@@ -468,59 +623,86 @@ export function reviewChanges(
       return runAgentCommand(
         db,
         "apply",
-        toEnvelope(set.file, identity, set.execution.actions),
+        toEnvelope(
+          set.file,
+          {
+            ...identity,
+            baseRevision:
+              set.execution.commandBaseRevision ?? identity.baseRevision,
+          },
+          set.execution.actions,
+        ),
       );
     conflict("CHANGE_CLOSED", "这份变更文件已处理。");
   }
   if (draftRevision !== set.draft.revision)
     conflict("DRAFT_CHANGED", "审阅草稿已更改，请重新读取当前内容。");
-  if (identity.baseRevision !== now.revision)
-    conflict("REVISION_CHANGED", "工作区刚更新，请重新核对差异。", {
+  if (identity.baseRevision > now.revision)
+    conflict("REVISION_CHANGED", "工作区修订已失效，请重新读取。", {
       revision: now.revision,
     });
-  const resolved = dependencies(set.file, selected);
-  checkSources(db, set.file);
-  if (now.revision !== set.file.baseRevision)
-    for (const group of resolved)
-      for (const prior of set.before[group.id]) {
-        const current =
-          prior.type === "item"
-            ? semantic(getItem(db, prior.id))
-            : recordSemantic(getRecord(db, prior.id));
-        if (!equal(prior.value, current))
-          conflict(
-            "CHANGE_STALE",
-            "选中组涉及的内容已修改，请核对后重新生成。",
-            {
-              revision: now.revision,
-              groupId: group.id,
-            },
-          );
-      }
-  const compiled = resolved.map((group) => ({
-    group,
-    actions: compile(db, group, set.draft.edits),
-  }));
-  const effective = compiled.filter(({ actions }) => actions.length);
-  const groups = effective.map(({ group }) => group.id);
-  const actions = effective.flatMap(({ actions }) => actions);
+  const plan = reviewPlan(db, set, selected);
+  checkSources(
+    db,
+    set.file,
+    plan.map(({ group }) => group),
+  );
+  const actions = plan.flatMap(({ group, actions }) =>
+    actions.map((operation) => ({ ...operation, group })),
+  );
   if (!actions.length) reject("CHANGE_EMPTY", "所选组没有待应用的变更。");
   if (actions.length > 100)
     reject("INVALID_CHANGE_VALUE", "合成后最多可应用 100 个操作。");
-  const command = toEnvelope(set.file, identity, actions);
-  const { result, log } = inspect(db, command);
-  const changes = difference(db, log);
+  if (now.revision !== set.file.baseRevision)
+    for (const { action, group } of actions)
+      checkStructure(
+        db,
+        action,
+        set.before[group.id],
+        identity.baseRevision,
+        set.file.baseRevision,
+        group.id,
+      );
+
+  const final = actions.map(({ action }) => action);
+  const command = toEnvelope(
+    set.file,
+    { ...identity, baseRevision: now.revision },
+    final,
+  );
+  const effective = new Set<string>();
+  let checked: ReturnType<typeof inspect>;
+  try {
+    checked = inspect(db, command, (index) =>
+      effective.add(actions[index].group.id),
+    );
+  } catch (error) {
+    reportActionError(error, actions);
+  }
+  const changes = difference(db, checked.log);
+  if (!changes.length) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
+  const groups = plan
+    .map(({ group }) => group.id)
+    .filter((id) => effective.has(id));
   if (!apply)
     return {
-      ...result,
+      ...checked.result,
+      undoId: null,
       id,
       selected: groups,
-      required: groups.filter((group) => !selected.includes(group)),
+      required: plan
+        .map(({ group }) => group.id)
+        .filter((group) => !selected.includes(group)),
+      dependencies: plan
+        .filter(({ group }) => group.dependsOn.length)
+        .map(({ group }) => ({
+          groupId: group.id,
+          requires: group.dependsOn,
+        })),
       changes,
       baseRevision: now.revision,
       draftRevision,
     };
-  if (!changes.length) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
   return runAgentCommand(db, "apply", command, (applied: CommandResult) => {
     if (!applied.undoId) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
     writeChangeSet(db, {
@@ -529,17 +711,81 @@ export function reviewChanges(
       execution: {
         identity: selection,
         groups,
-        actions,
+        actions: final,
         undoId: applied.undoId,
+        commandBaseRevision: now.revision,
+        submittedDraftRevision,
         skipped: set.file.groups
-          .map((group) => group.id)
-          .filter((id) => !groups.includes(id)),
+          .map(({ id }) => id)
+          .filter((id) => !effective.has(id)),
         editedGroups: groups.filter((id) =>
           set.draft.edits.some((edit) => edit.groupId === id),
         ),
       },
     });
   });
+}
+
+export function syncChangeReview(
+  db: DatabaseSync,
+  id: string,
+  input: unknown,
+): ChangeReviewResponse {
+  const parsed = changeReviewSchema.safeParse(input);
+  if (!parsed.success) reject("INVALID_DRAFT", "审阅草稿或提交身份无效。");
+  const { submit, edits, ...request } = parsed.data;
+  const set = getChangeSet(db, id);
+  if (request.epoch !== head(db).epoch || request.epoch !== set.file.epoch)
+    conflict("WORKSPACE_RESET", "工作区已恢复。");
+  if (set.state !== "open") {
+    const execution = set.execution;
+    if (
+      submit &&
+      execution &&
+      request.draftRevision === execution.submittedDraftRevision &&
+      equal(edits, set.draft.edits) &&
+      equal(
+        { ...request, draftRevision: set.draft.revision },
+        execution.identity,
+      )
+    ) {
+      return {
+        draft: set.draft,
+        applied: reviewChanges(db, id, execution.identity, true),
+        appliedGroups: execution.groups.length,
+      };
+    }
+    conflict("CHANGE_CLOSED", "这份变更文件已处理。");
+  }
+  const draft = saveChangeDraft(db, id, {
+    revision: request.draftRevision,
+    edits,
+    selected: request.selected,
+  });
+  if (!request.selected.length) return { draft };
+  const identity = { ...request, draftRevision: draft.revision };
+  try {
+    if (submit) {
+      const applied = reviewChanges(
+        db,
+        id,
+        identity,
+        true,
+        request.draftRevision,
+      );
+      return {
+        draft,
+        applied,
+        appliedGroups: getChangeSet(db, id).execution!.groups.length,
+      };
+    }
+    const result = reviewChanges(db, id, identity, false);
+    if ("changes" in result) return { draft, preview: result };
+    throw new Error("Expected change preview");
+  } catch (error) {
+    if (!(error instanceof PlannerError)) throw error;
+    return { draft, error: error.details };
+  }
 }
 
 export function discardChanges(
@@ -555,13 +801,20 @@ export function discardChanges(
   return discarded;
 }
 function difference(db: DatabaseSync, log: MutationLog): ChangeDifference[] {
-  const itemName = (id: string | null | undefined) => {
+  const itemName = (
+    id: string | null | undefined,
+    side: "before" | "after",
+  ) => {
     if (!id) return "根层";
-    return (
-      log.items.find(([key]) => key === id)?.[1].after?.title ??
-      getItem(db, id)?.title ??
-      id
-    );
+    const names: string[] = [];
+    while (id) {
+      const item: Item | null =
+        log.items.find(([key]) => key === id)?.[1][side] ?? getItem(db, id);
+      if (!item) return names.length ? names.join(" / ") : id;
+      names.unshift(item.title);
+      id = item.parentId;
+    }
+    return names.join(" / ");
   };
   const value = (value: unknown) =>
     value == null || value === "" ? "无" : String(value);
@@ -580,8 +833,8 @@ function difference(db: DatabaseSync, log: MutationLog): ChangeDifference[] {
     );
     add(
       "归属",
-      before && itemName(before.parentId),
-      after && itemName(after.parentId),
+      before && itemName(before.parentId, "before"),
+      after && itemName(after.parentId, "after"),
     );
     const state = (item: Item | null) =>
       item
@@ -632,14 +885,15 @@ function difference(db: DatabaseSync, log: MutationLog): ChangeDifference[] {
         : null;
     add("状态", status(before), status(after));
     add("发生日期", before?.occurredOn, after?.occurredOn);
-    const links = (record: PlannerRecord | null) =>
+    const links = (record: PlannerRecord | null, side: "before" | "after") =>
       record?.links
         .map(
           (link) =>
-            itemName(link.itemId) + (link.role === "source" ? "（派生）" : ""),
+            itemName(link.itemId, side) +
+            (link.role === "source" ? "（派生）" : ""),
         )
         .join("、");
-    add("关联", links(before), links(after));
+    add("关联", links(before, "before"), links(after, "after"));
     if (fields.length)
       output.push({
         type: "record",

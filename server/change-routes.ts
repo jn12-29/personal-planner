@@ -7,6 +7,7 @@ import {
   changeFileSchema,
   changeLoadSchema,
   changeSelectionSchema,
+  changeReviewSchema,
 } from "../shared/change-sets.ts";
 import { reject } from "./errors.ts";
 import {
@@ -17,6 +18,7 @@ import {
   loadChangeSet,
   reviewChanges,
   saveChangeDraft,
+  syncChangeReview,
 } from "./change-sets.ts";
 
 export const changeSchemas = {
@@ -24,6 +26,7 @@ export const changeSchemas = {
   changeLoad: z.toJSONSchema(changeLoadSchema, { io: "input" }),
   changeDraft: z.toJSONSchema(changeDraftSchema, { io: "input" }),
   changeSelection: z.toJSONSchema(changeSelectionSchema, { io: "input" }),
+  changeReview: z.toJSONSchema(changeReviewSchema, { io: "input" }),
 };
 
 export function changeRoutes(db: DatabaseSync) {
@@ -65,6 +68,11 @@ export function changeRoutes(db: DatabaseSync) {
   router.post("/changes/:id/apply", (req, res) => {
     const result = reviewChanges(db, id(req.params.id), req.body, true);
     res.locals.command = "changesApply";
+    res.json(result);
+  });
+  router.post("/changes/:id/review", (req, res) => {
+    const result = syncChangeReview(db, id(req.params.id), req.body);
+    if (result.applied) res.locals.command = "changesApply";
     res.json(result);
   });
   router.post("/changes/:id/discard", (req, res) => {

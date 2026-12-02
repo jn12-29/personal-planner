@@ -72,15 +72,32 @@ function storageDirectory(value, field) {
   return path;
 }
 
-export function loadProduction(path = productionConfigPath) {
-  const configPath = realpathSync(path);
-  if (contains(projectDir, configPath)) {
-    throw new Error("Keep the production config outside the source checkout");
+export function loadProduction(path, appDir = appDataDir) {
+  const configFile = path ?? join(appDir, "Production", "production.yaml");
+  let configPath;
+  try {
+    configPath = realpathSync(configFile);
+  } catch (error) {
+    if (path !== undefined || error.code !== "ENOENT") throw error;
   }
-  const config = parse(readFileSync(configPath, "utf8"));
+  if (configPath && contains(projectDir, configPath))
+    throw new Error("Keep the production config outside the source checkout");
+  const config = configPath
+    ? parse(readFileSync(configPath, "utf8"))
+    : {
+        server: {
+          bind: loopbackAddress,
+          port: 5173,
+          allowedIps: [loopbackAddress],
+          hostnames: ["localhost"],
+        },
+      };
   const server = config?.server;
-  const storage = config?.storage;
-  const bind = tailscaleIp(server?.bind, "server.bind");
+  const storage = config?.storage ?? {};
+  const local = server?.bind === loopbackAddress;
+  const bind = local
+    ? loopbackAddress
+    : tailscaleIp(server?.bind, "server.bind");
   if (isIP(bind) !== 4)
     throw new Error("server.bind must be the host Tailscale IPv4 address");
   const { port, allowedIps, hostnames = [], loopback = false } = server;
@@ -90,6 +107,8 @@ export function loadProduction(path = productionConfigPath) {
   if (!Array.isArray(allowedIps) || allowedIps.length === 0) {
     throw new Error("server.allowedIps must contain at least one client IP");
   }
+  if (local && allowedIps.some((ip) => normalizeIp(ip) !== loopbackAddress))
+    throw new Error("A loopback instance only authorizes 127.0.0.1");
   if (typeof loopback !== "boolean")
     throw new Error("server.loopback must be a boolean");
 
@@ -107,8 +126,15 @@ export function loadProduction(path = productionConfigPath) {
     throw new Error("server.hostnames must contain exact MagicDNS names");
   }
 
-  const dataDir = storageDirectory(storage?.dataDir, "storage.dataDir");
-  const backupDir = storageDirectory(storage?.backupDir, "storage.backupDir");
+  const dataDir = storageDirectory(
+    storage.dataDir ?? (local ? join(appDir, "Production") : undefined),
+    "storage.dataDir",
+  );
+  const backupDir = storageDirectory(
+    storage.backupDir ??
+      (local ? join(appDir, "Production Backups") : undefined),
+    "storage.backupDir",
+  );
   const syncDir =
     storage.syncDir == null
       ? undefined
@@ -164,10 +190,10 @@ export function loadProduction(path = productionConfigPath) {
   return {
     bind,
     port,
-    loopback,
-    allowedIps: allowedIps.map((ip) =>
-      tailscaleIp(ip, "server.allowedIps entry"),
-    ),
+    loopback: !local && loopback,
+    allowedIps: local
+      ? [loopbackAddress]
+      : allowedIps.map((ip) => tailscaleIp(ip, "server.allowedIps entry")),
     hostnames: hostnames.map((name) => name.toLowerCase()),
     dataDir,
     backupDir,

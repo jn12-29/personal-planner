@@ -48,6 +48,16 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.personal-plan
 
 先完成前台验证并停止前台服务。使用普通 macOS 账户运行安装脚本，脚本会填充 [LaunchDaemon 模板](../deploy/macos/)，并通过 `sudo` 安装到系统域。以下参数使用实际 YAML 和日志目录。
 
+仅在本机使用时，可在 `~/Library/Application Support/Personal Planner/Production/production.yaml` 写入以下配置。数据和备份沿用默认位置。
+
+```yaml
+server:
+  bind: 127.0.0.1
+  port: 5173
+  allowedIps: ["127.0.0.1"]
+  hostnames: ["localhost"]
+```
+
 ```sh
 node deploy/macos/launchd.mjs install "/absolute/path/to/production.yaml" "/absolute/path/to/logs"
 sudo launchctl print system/com.personal-planner.app
@@ -92,8 +102,35 @@ npm start
 
 1.0.0-rc.1 到 1.1.0 增加记录、记录关联与变更审阅表，保留既有任务、历史、顺序和重复数据。原有待整理事项仍显示在随想记。升级前让已打开的页面完成同步。升级后刷新原地址即可沿用该地址已有的本机草稿。生产发布复用当前 Tailnet 配置和端口。
 
+1.1.0 到 1.2.0-rc.1 沿用 SQLite schema 3。新版审阅草稿可包含记录关联编辑与人工冲突确认。回滚至 1.1.0 时使用切换前的快照，使旧版读取旧草稿。
+
 需要回滚时，停止新实例，先备份新版本已产生的数据。用新版本工具恢复切换前的快照，并保留快照原来的 schema，再启动原发布目录的应用。可留存新版本的 JSON 导出或快照，供后续核对升级后新增的数据。
 
 ```sh
 npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 ```
+
+### 默认本机实例
+
+首次运行生产构建时，如果默认位置没有 `production.yaml`，服务监听 `127.0.0.1:5173`，只接受本机连接。工作区数据位于 `~/Library/Application Support/Personal Planner/Production/`，快照位于同一上级目录的 `Production Backups/`。运行 `npm run doctor` 检查路径和端口。现有配置文件继续决定服务设置。显式指定的配置不可读时，服务退出并报告错误。
+
+### 排查
+
+- 浏览器无法连接时，先在宿主机打开回环入口并检查 `launchctl print` 与服务日志。远程地址还需检查 Tailscale 连接和客户端源 IP。
+- 运行 `node -v` 确认版本为 24 或更高。若 `planner` 不在 PATH，用 `npm prefix -g` 确认全局安装位置并打开包含全局命令目录的 shell。
+- `planner doctor` 显示地址、CLI 和服务版本、API 版本及连接状态。私有 Release 下载需要相应的 GitHub 仓库权限。已下载的包可用 `npm install -g ./planner-cli.tgz` 安装。重装保留地址和 clientId。
+
+## GitHub Release
+
+在准备发布的 commit 上运行 CI 的同一套检查。确认 app、CLI 和 tag 版本一致。打包保留同一份候选制品，再在空安装前缀校验并安装。
+
+```sh
+npm run pack:cli
+(cd release && shasum -a 256 -c SHA256SUMS)
+npm install -g --prefix /absolute/path/to/empty-prefix ./release/planner-cli.tgz
+/absolute/path/to/empty-prefix/bin/planner --version
+```
+
+发布说明包含 commit、最低 Node 版本、API 兼容、安装方法和回滚版本。得到发布授权后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
+
+有权限的用户可从私有 Releases 页面下载，或在登录 `gh` 后执行 `gh release download TAG --repo jn12-29/personal-planner --pattern planner-cli.tgz`，其中 `TAG` 为已发布的版本。公开版直接安装地址在匿名验证通过后添加到 README。 [GitHub Release 文档](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)

@@ -1919,3 +1919,32 @@ kbd {
     padding-top: 6px;
   }
 }
+
+.change-links,
+.change-link {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.change-link,
+.change-timeline-summary > li {
+  border-bottom: 1px solid var(--border);
+  padding-block: 6px;
+}
+
+.change-timeline-summary {
+  list-style: none;
+  margin: 5px 0 10px;
+  padding: 0;
+}
+
+.change-timeline-summary span {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.change-timeline .timeline {
+  margin-top: 10px;
+}

@@ -69,6 +69,10 @@ export function agentRoutes(
           path: prefix + "/changes/:id/apply",
           schema: "changeSelection",
         },
+        changesReview: {
+          path: prefix + "/changes/:id/review",
+          schema: "changeReview",
+        },
         changesDiscard: { path: prefix + "/changes/:id/discard" },
       },
       schemas: {

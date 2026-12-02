@@ -7,5 +7,12 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
+    license: { fileName: "third-party-licenses.md" },
+    rolldownOptions: {
+      output: {
+        postBanner:
+          "/* Bundled dependency licenses: /third-party-licenses.md */",
+      },
+    },
   },
 });

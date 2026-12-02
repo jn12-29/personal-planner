@@ -190,7 +190,7 @@ function format(data, json) {
   if (typeof data === "string") return data.trimEnd();
   if (json || !process.stdout.isTTY) return JSON.stringify(data);
   if (data.mode && data.apiVersion && data.latencyMs !== undefined)
-    return `${data.server} · ${data.mode} · ${data.version} · v${data.apiVersion} · ${data.latencyMs} ms`;
+    return `${data.server} · ${data.mode} · CLI ${data.cliVersion} · server ${data.version} · API v${data.apiVersion} · ${data.latencyMs} ms`;
   if (typeof data.message === "string")
     return data.message + (data.undoId ? "\nUndo: " + data.undoId : "");
   if (Array.isArray(data.items))
@@ -264,8 +264,15 @@ try {
       if (apiVersion !== 1)
         throw new CliError(
           "API_VERSION",
-          "This server requires a compatible planner CLI.",
+          "This server does not provide Agent API v1. Install a CLI compatible with the server.",
           5,
+          {
+            server: origin,
+            cliVersion: packageInfo.version,
+            serverVersion: version,
+            apiVersion,
+            mode,
+          },
         );
       const { epoch, revision } = await send("/workspace?limit=1");
       result = {
@@ -273,6 +280,8 @@ try {
         apiVersion,
         mode,
         version,
+        serverVersion: version,
+        cliVersion: packageInfo.version,
         epoch,
         revision,
         latencyMs: Math.round(performance.now() - start),

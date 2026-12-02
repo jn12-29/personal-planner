@@ -48,6 +48,7 @@ export function Timeline({
   start,
   span,
   mobile,
+  visibleIds,
   open,
   edit,
 }: {
@@ -56,8 +57,9 @@ export function Timeline({
   start: string;
   span: number;
   mobile: boolean;
-  open: (item: Item) => void;
-  edit: (item: Item, field: DateField) => void;
+  visibleIds?: ReadonlySet<string>;
+  open?: (item: Item) => void;
+  edit?: (item: Item, field: DateField) => void;
 }) {
   const allDates = useMemo(() => eventsFor(items, true), [items]);
   const days = Array.from({ length: span }, (_, index) =>
@@ -84,18 +86,23 @@ export function Timeline({
     return roots;
   }, [items]);
   const root = focus === "independent" || items.has(focus) ? focus : "";
-  const inFocus = (id: string) => !root || rootIds.get(id) === root;
+  const inFocus = (id: string) =>
+    (!visibleIds || visibleIds.has(id)) && (!root || rootIds.get(id) === root);
   const dates = useMemo(() => {
-    if (!root) return allDates;
+    if (!root && !visibleIds) return allDates;
     const result = new Map<string, Map<string, DateEvent>>();
     for (const [date, entries] of allDates) {
       const visible = new Map(
-        [...entries].filter(([id]) => rootIds.get(id) === root),
+        [...entries].filter(
+          ([id]) =>
+            (!visibleIds || visibleIds.has(id)) &&
+            (!root || rootIds.get(id) === root),
+        ),
       );
       if (visible.size) result.set(date, visible);
     }
     return result;
-  }, [allDates, root, rootIds]);
+  }, [allDates, root, rootIds, visibleIds]);
   const tracks = new Map<string, Map<string, DateEvent[]>>();
   for (const day of days)
     for (const event of dates.get(day)?.values() ?? []) {
@@ -118,7 +125,7 @@ export function Timeline({
       inFocus(item.id) &&
       active(item) &&
       !item.plannedDate &&
-      ["now", "next"].includes(item.attention),
+      (visibleIds || ["now", "next"].includes(item.attention)),
   );
   const period = (day: string) =>
     day < today
@@ -134,16 +141,21 @@ export function Timeline({
     ];
   const groupName = (id: string) =>
     id === "independent" ? "独立事项" : (items.get(id)?.title ?? "事项");
-  const mainlines = [...new Set(rootIds.values())].sort((a, b) =>
-    groupName(a).localeCompare(groupName(b), "zh-CN"),
-  );
+  const mainlines = [
+    ...new Set(
+      [...rootIds]
+        .filter(([id]) => !visibleIds || visibleIds.has(id))
+        .map(([, root]) => root),
+    ),
+  ].sort((a, b) => groupName(a).localeCompare(groupName(b), "zh-CN"));
   function marker(event: DateEvent) {
+    const Marker = open ? "button" : "div";
     return (
-      <button
+      <Marker
         key={event.item.id}
-        type="button"
+        type={open ? "button" : undefined}
         className="timeline-marker"
-        onClick={() => setSelected(event)}
+        onClick={open ? () => setSelected(event) : undefined}
         aria-label={`${event.item.title} · ${event.date} · ${event.fields.map((field) => labels.date[field]).join("、")}`}
       >
         <span className="timeline-symbols">
@@ -155,7 +167,7 @@ export function Timeline({
           ))}
         </span>
         <span className="timeline-label">{event.item.title}</span>
-      </button>
+      </Marker>
     );
   }
   function events(list: DateEvent[], max = 2) {
@@ -345,9 +357,13 @@ export function Timeline({
           <summary>待定日期 · {undated.length} 项</summary>
           {undated.slice(0, 30).map((item) => (
             <div className="timeline-aux-row" key={item.id}>
-              <button className="text-button" onClick={() => open(item)}>
-                {item.title}
-              </button>
+              {open ? (
+                <button className="text-button" onClick={() => open(item)}>
+                  {item.title}
+                </button>
+              ) : (
+                <span>{item.title}</span>
+              )}
               <span className="muted">
                 {labels.attention[item.attention]}
                 {item.dueDate ? " · 截止 " + item.dueDate : ""}
@@ -359,7 +375,7 @@ export function Timeline({
           )}
         </details>
       )}
-      {selected && selectedItem && (
+      {selected && selectedItem && open && edit && (
         <Modal
           title={selectedItem.title}
           close={() => setSelected(undefined)}

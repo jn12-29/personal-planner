@@ -223,6 +223,11 @@ export function applyRecord(
   if (command.kind === "recordLink") {
     if (command.role && m.item(command.itemId).deletedAt)
       reject("INACTIVE", "关联事项已移入回收站。");
+    if (
+      (prior.links.find((link) => link.itemId === command.itemId)?.role ??
+        null) === command.role
+    )
+      return "关联未变";
     const links = prior.links.filter(({ itemId }) => itemId !== command.itemId);
     if (command.role)
       links.push({ itemId: command.itemId, role: command.role });

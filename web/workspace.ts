@@ -173,6 +173,7 @@ class Workspace {
     return () => this.listeners.delete(callback);
   };
   snapshot = () => this.current;
+  confirmedItems = (): ReadonlyMap<string, Item> => this.serverItems;
 
   private publish(changes: Partial<WorkspaceView> = {}) {
     const derived = optimistic(this.entries, this.serverItems);

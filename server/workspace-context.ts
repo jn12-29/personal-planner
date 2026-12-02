@@ -1,11 +1,11 @@
 import { recordHeading } from "../shared/model.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { addDays, localDay } from "../shared/dates.ts";
-import { byAttention, labels, type Item } from "../shared/model.ts";
+import { byAttention, itemPath, labels, type Item } from "../shared/model.ts";
 import type { PlannerRecord } from "../shared/records.ts";
 import { activeSql, getItem, head, settings, unpack } from "./db.ts";
 import { PlannerError } from "./errors.ts";
-import { itemTrail, review } from "./queries.ts";
+import { branchIds, itemTrail, review } from "./queries.ts";
 import { recordPage } from "./records.ts";
 
 export const itemLocation = (id: string) => "/?view=tree&item=" + id;
@@ -90,7 +90,9 @@ export function workspaceContext(
 }
 
 const clip = (value: string, limit: number) =>
-  value.length > limit ? value.slice(0, limit) + "…" : value;
+  value.length > limit
+    ? value.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") + "…"
+    : value;
 const brief = (item: Item) => ({
   ...item,
   notes: clip(item.notes, 1200),
@@ -99,10 +101,10 @@ const brief = (item: Item) => ({
 const inline = (value: string) =>
   value.replace(/[\\`*_{}[\]<>|#]/g, "\\$&").replace(/[\r\n]+/g, " ");
 const itemLine = (i: Item) =>
-  inline(i.title) + ` [${i.id}](${itemLocation(i.id)})`;
+  inline(clip(i.title, 90)) + ` [${i.id}](${itemLocation(i.id)})`;
 const recordLine = (r: PlannerRecord) =>
   `${r.occurredOn ? "发生 " + r.occurredOn + " · " : ""}录入 ${r.createdAt} · ${r.source === "agent" ? "Agent" : "用户"} · ` +
-  `${inline(recordHeading(r.body))} [${r.id}](${recordLocation(r.id)})`;
+  `${inline(clip(recordHeading(r.body), 90))} [${r.id}](${recordLocation(r.id)})`;
 const dateInfo = (i: Item) =>
   [
     i.plannedDate && "计划 " + i.plannedDate,
@@ -151,80 +153,181 @@ function renderMemory(
   const timezone = settings(db).timezone ?? "UTC";
   const today = localDay(now, timezone);
   const { epoch, revision } = head(db);
-  const focus = itemId
-    ? workspaceContext(db, itemId, { limit, offset: 0, depth: 4 })
-    : null;
-  const active = focus
-    ? [focus.item, ...focus.children.map(({ item }) => item)].filter(
-        (i) => !i.endedAt && !i.deletedAt,
-      )
-    : db
-        .prepare(
-          "SELECT json_set(body, '$.notes', substr(json_extract(body,'$.notes'), 1, 300)) AS body FROM items WHERE " +
-            activeSql +
-            " ORDER BY sibling_rank,id",
-        )
-        .all()
-        .map((row) => unpack<Item>(row)!);
-  const list = [
+  const root = itemId ? getItem(db, itemId) : null;
+  if (itemId && !root)
+    throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
+  const focused = itemId ? branchIds(db, itemId) : undefined;
+  const allActive = db
+    .prepare(
+      "SELECT json_set(body, '$.notes', substr(json_extract(body,'$.notes'), 1, 240)) AS body FROM items WHERE " +
+        activeSql +
+        " ORDER BY sibling_rank,id",
+    )
+    .all()
+    .map((row) => unpack<Item>(row)!);
+  const paths = new Map(allActive.map((item) => [item.id, item]));
+  const active = focused
+    ? allActive.filter((item) => focused.has(item.id))
+    : allActive;
+  const output = [
     "# Personal Planner · memory.md",
     "",
     `生成 ${now.toISOString()} · ${today} · ${timezone} · v${version}`,
     `epoch ${epoch} · revision ${revision}`,
     "",
-    "计划日用于安排，截止日表示期限，等待中的事项可有跟进日。当前、接下来、以后表示注意力。",
+    root
+      ? "范围 " + itemLine(root) + " 及其全部层级子事项。"
+      : "范围 整个工作区。",
+    "注意力表示做事顺序，生命周期表示事项状态。计划日用于安排，截止日表示期限。",
     "",
   ];
-  const section = (title: string, lines: string[], total = lines.length) => {
-    list.push(
-      "## " + title,
-      "",
-      ...(lines.length ? lines.map((line) => "- " + line) : ["暂无。"]),
+  const section = (
+    title: string,
+    rows: string[],
+    total: number,
+    query: string,
+    budget: number,
+  ) => {
+    const prefix = `## ${title}\n\n`;
+    const footer = (
+      count: number,
+    ) => `共 ${total} 项，列出 ${count} 项${count < total ? `，省略 ${total - count} 项` : ""}。
+深入查询 \`${query}\`
+
+`;
+    const lines: string[] = [];
+    let remaining = budget - Buffer.byteLength(prefix + footer(0));
+    for (const row of rows.slice(0, limit)) {
+      const line = "- " + row + "\n";
+      const bytes = Buffer.byteLength(line);
+      if (bytes > remaining) break;
+      remaining -= bytes;
+      lines.push(line);
+    }
+    output.push(
+      prefix +
+        lines.join("") +
+        (lines.length ? "\n" : "") +
+        footer(lines.length),
     );
-    if (total > lines.length)
-      list.push(
-        "",
-        `省略 ${total - lines.length} 项，按 ID 或使用分页查询读取。`,
-      );
-    list.push("");
   };
-  for (const group of ["now", "next"] as const) {
+  const scope = itemId
+    ? `planner context ${itemId} --depth 32 --offset 0`
+    : "planner workspace active --offset 0";
+  const recordScope = itemId ? ` --item ${itemId}` : "";
+  const itemSummary = (item: Item) => {
+    const path = itemPath(item, paths)
+      .map(({ title }) => title)
+      .join(" / ");
+    return (
+      itemLine(item) +
+      (path ? " · " + inline(clip(path, 95)) : "") +
+      (item.notes ? " · " + inline(clip(item.notes, 110)) : "")
+    );
+  };
+  for (const [group, title, budget] of [
+    ["now", "当前 · 正在推进", 2350],
+    ["next", "接下来", 1950],
+  ] as const) {
     const ordered = active
-      .filter((i) => i.attention === group)
+      .filter((item) => item.attention === group && item.lifecycle === "open")
       .sort(byAttention);
     section(
-      labels.attention[group],
+      title,
       ordered
         .slice(0, limit)
-        .map((i) => itemLine(i) + (dateInfo(i) ? " · " + dateInfo(i) : "")),
+        .map((i) => [itemSummary(i), dateInfo(i)].filter(Boolean).join(" · ")),
       ordered.length,
+      scope,
+      budget,
     );
   }
+  const waiting = active
+    .filter((item) => item.lifecycle === "waiting")
+    .sort(
+      (a, b) =>
+        (a.followupDate ?? "9999").localeCompare(b.followupDate ?? "9999") ||
+        a.id.localeCompare(b.id),
+    );
+  section(
+    "等待与跟进",
+    waiting
+      .slice(0, limit)
+      .map(
+        (i) =>
+          itemSummary(i) +
+          " · 等待 · 注意力 " +
+          labels.attention[i.attention] +
+          (dateInfo(i) ? " · " + dateInfo(i) : ""),
+      ),
+    waiting.length,
+    scope,
+    2050,
+  );
+
   const end = addDays(today, days);
-  const dated = active
+  const dates = active
     .flatMap((item) =>
       [
         item.plannedDate && { item, day: item.plannedDate, field: "计划" },
         item.dueDate && { item, day: item.dueDate, field: "截止" },
         item.lifecycle === "waiting" &&
           item.followupDate && { item, day: item.followupDate, field: "跟进" },
-      ]
-        .filter((entry) => entry && entry.day <= end)
-        .flatMap((entry) => (entry ? [entry] : [])),
+      ].filter((entry) => !!entry),
     )
-    .sort((a, b) => a.day.localeCompare(b.day));
-  section(
-    "近期日期与提醒",
-    dated
-      .slice(0, limit)
-      .map(
-        ({ item, day, field }) =>
-          `${day} · ${field}${day < today ? "（已过）" : ""} · ${itemLine(item)}`,
+    .sort(
+      (a, b) =>
+        a.day.localeCompare(b.day) ||
+        a.field.localeCompare(b.field) ||
+        a.item.id.localeCompare(b.item.id),
+    );
+  const dateSections = [
+    {
+      title: "逾期截止",
+      budget: 1600,
+      entries: dates.filter(
+        ({ day, field }) => day < today && field === "截止",
       ),
-    dated.length,
-  );
-  const activeIds = new Set(active.map(({ id }) => id));
-  const roots = active.filter((i) => !i.parentId || !activeIds.has(i.parentId));
+    },
+    {
+      title: "今日安排",
+      budget: 1600,
+      entries: dates.filter(({ day }) => day === today),
+    },
+    {
+      title: `接下来 ${days} 天的日期`,
+      budget: 1950,
+      entries: dates.filter(({ day }) => day > today && day <= end),
+    },
+    {
+      title: "远期截止",
+      budget: 1700,
+      entries: dates.filter(({ day, field }) => day > end && field === "截止"),
+    },
+    {
+      title: "已过计划",
+      budget: 1000,
+      entries: dates.filter(
+        ({ day, field }) => day < today && field === "计划",
+      ),
+    },
+  ];
+  for (const { title, budget, entries } of dateSections)
+    section(
+      title,
+      entries
+        .slice(0, limit)
+        .map(
+          ({ item, day, field }) => `${day} · ${field} · ${itemSummary(item)}`,
+        ),
+      entries.length,
+      scope,
+      budget,
+    );
+
+  const roots = root
+    ? [root]
+    : active.filter((i) => !i.parentId || !paths.has(i.parentId));
   const counts = new Map<string, number>();
   for (const item of active)
     if (item.parentId)
@@ -235,98 +338,93 @@ function renderMemory(
       .slice(0, limit)
       .map(
         (i) =>
-          itemLine(i) +
+          itemSummary(i) +
           " · " +
           labels.attention[i.attention] +
           " · " +
           labels.lifecycle[i.lifecycle] +
-          ` · ${counts.get(i.id) ?? 0} 个直接活跃子事项` +
-          (i.notes ? " · " + inline(clip(i.notes, 200)) : ""),
+          ` · ${counts.get(i.id) ?? 0} 个直接活跃子事项`,
       ),
     roots.length,
+    scope,
+    1850,
   );
-  if (focus)
-    section(
-      "主线当前事项",
-      focus.children.map(
-        ({ item, depth }) =>
-          `第 ${depth} 层 · ${itemLine(item)} · ${labels.attention[item.attention]} · ${labels.lifecycle[item.lifecycle]}`,
-      ),
-      focus.total,
-    );
   const pending = active.filter(
     (i) => i.attention === "inbox" && i.lifecycle === "open",
+  );
+  section(
+    "待整理事项",
+    pending.slice(0, limit).map(itemSummary),
+    pending.length,
+    itemId ? scope : "planner workspace inbox --offset 0",
+    1100,
   );
   const drafts = recordPage(db, {
     scope: "inbox",
     itemId,
     limit,
-    bodyLimit: 600,
+    bodyLimit: 400,
   });
   section(
-    "待整理事项与记录",
-    [
-      ...pending
-        .slice(0, limit)
-        .map(
-          (i) =>
-            itemLine(i) + (i.notes ? " · " + inline(clip(i.notes, 220)) : ""),
-        ),
-      ...drafts.rows.map(
-        (r) => recordLine(r) + " · " + inline(clip(r.body, 300)),
-      ),
-    ],
-    pending.length + drafts.total,
+    "待整理记录",
+    drafts.rows.map((r) => recordLine(r) + " · " + inline(clip(r.body, 160))),
+    drafts.total,
+    "planner record list --scope inbox" + recordScope,
+    1500,
   );
-  const recent = review(db, days, { itemId, limit });
+
+  const from = addDays(today, 1 - days);
+  const recent = review(db, days, { itemId, limit, from, to: today });
   section(
     "近期记录",
     recent.records.rows.map(
-      (r) => recordLine(r) + " · " + inline(clip(r.body, 300)),
+      (r) =>
+        recordLine(r) +
+        " · " +
+        inline(clip(r.body, 160)) +
+        (r.refs.length ? ` · ${r.refs.length} 条来源，见原记录` : ""),
     ),
     recent.records.total,
+    `planner review ${days}` + recordScope,
+    1750,
   );
   section(
     "实际结束",
     recent.rows.map(
-      ({ item }) =>
+      ({ item, path }) =>
         labels.lifecycle[item.lifecycle] +
         " · " +
         itemLine(item) +
         " · " +
-        item.endedAt,
+        localDay(new Date(item.endedAt!), timezone) +
+        (path ? " · " + inline(clip(path, 95)) : ""),
     ),
     recent.total,
+    `planner review ${days}` + recordScope,
+    1250,
   );
-  const suggestions = db
+  const suggestion = db
     .prepare(
-      "SELECT id,json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open' LIMIT ?",
+      "SELECT id,json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open'",
     )
-    .all(limit);
-  const suggestionCount = Number(
-    db
-      .prepare("SELECT count(*) AS n FROM change_sets WHERE state='open'")
-      .get()!.n,
-  );
+    .get();
   section(
     "待审阅变更文件",
-    suggestions.map(
-      (row) => inline(String(row.title)) + " · " + row.id + " · 尚未应用",
-    ),
-    suggestionCount,
+    suggestion
+      ? [
+          inline(clip(String(suggestion.title), 90)) +
+            ` [${suggestion.id}](/?changes=${suggestion.id}) · 尚未应用`,
+        ]
+      : [],
+    Number(!!suggestion),
+    "planner changes show",
+    600,
   );
-  list.push(
+  output.push(
     "## 深入查询",
     "",
-    "`planner workspace active`、`planner context <事项 UUID>`、`planner record show <记录 UUID>`、`planner search <关键词>`。",
-    "需要最新状态时重新读取当前快照。",
+    "按稳定 ID 使用 `planner item <UUID>` 或 `planner record show <UUID>` 读取完整内容。生成新快照可获取当前状态。",
     "",
   );
-  const byteLimit = 24_000;
-  if (Buffer.byteLength(list.join("\n")) <= byteLimit) return list.join("\n");
-  while (Buffer.byteLength(list.join("\n")) > byteLimit) list.pop();
-  return (
-    list.join("\n") +
-    "\n\n输出达到 24 KB 上限。末尾部分已省略，请使用 context、record list 或分页查询。\n"
-  );
+  return output.join("\n");
 }

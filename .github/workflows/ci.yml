@@ -1,0 +1,30 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install chromium webkit
+      - run: npm run test:e2e -- --workers=1
+      - run: npm run pack:cli
+      - run: |
+          (cd release && shasum -a 256 -c SHA256SUMS)
+          npm install -g --prefix "$RUNNER_TEMP/planner-cli" ./release/planner-cli.tgz
+          "$RUNNER_TEMP/planner-cli/bin/planner" --version

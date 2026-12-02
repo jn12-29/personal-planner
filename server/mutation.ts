@@ -46,6 +46,7 @@ export class Mutation {
   readonly itemChanges = new Map<string, Delta<Item>>();
   readonly seriesChanges = new Map<string, Delta<Series>>();
   readonly recordChanges = new Map<string, Delta<PlannerRecord>>();
+  changesMade = 0;
   settingsChange?: { before: WorkspaceSettings; after: WorkspaceSettings };
 
   readonly newId: () => string;
@@ -335,6 +336,7 @@ export class Mutation {
   }
 
   private record<T>(map: Map<string, Delta<T>>, id: string, delta: Delta<T>) {
+    this.changesMade++;
     const saved = map.get(id);
     map.set(id, {
       before: saved ? saved.before : delta.before,

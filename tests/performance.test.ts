@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { bootstrap, history, search } from "../server/queries.ts";
-import { openDatabase } from "../server/db.ts";
+import { getItem, head, openDatabase } from "../server/db.ts";
 import { scenario } from "./helpers.ts";
 import { seed } from "./fixture.ts";
 import { recordPage } from "../server/records.ts";
-import { workspaceContext } from "../server/workspace-context.ts";
+import {
+  memoryMarkdown,
+  workspaceContext,
+} from "../server/workspace-context.ts";
+import { addDays, localDay } from "../shared/dates.ts";
+import { loadChangeSet } from "../server/change-sets.ts";
 
 export const p95 = (values: number[]) =>
   values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
@@ -25,6 +30,45 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   assert.equal(initial.inboxRecords, 150);
   assert.ok(!JSON.stringify(initial).includes("基准记录"));
   const root = initial.items.find((item) => !item.parentId)!;
+  const now = new Date();
+  const today = localDay(now, "Asia/Shanghai");
+  const waiting = initial.items.find((item) => item.attention === "now")!;
+  const far = initial.items[140];
+  send({ kind: "wait", id: waiting.id });
+  send({
+    kind: "update",
+    id: waiting.id,
+    fields: { followupDate: today },
+    base: { followupDate: null },
+  });
+  send({
+    kind: "update",
+    id: far.id,
+    fields: { dueDate: addDays(today, 60) },
+    base: { dueDate: null },
+  });
+  const headBeforeDraft = head(db);
+  const pendingChange = randomUUID();
+  loadChangeSet(db, {
+    name: "fixture.json",
+    file: {
+      format: "personal-planner.changes",
+      version: 1,
+      id: pendingChange,
+      epoch: headBeforeDraft.epoch,
+      baseRevision: headBeforeDraft.revision,
+      title: "独立待审文件",
+      groups: [
+        {
+          id: randomUUID(),
+          title: "暂存事项",
+          actions: [
+            { kind: "create", id: randomUUID(), title: "未保存进计划的建议" },
+          ],
+        },
+      ],
+    },
+  });
   const clients = randomUUID();
   const commands: number[] = [];
   const searches: number[] = [];
@@ -33,6 +77,8 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   const recordPageTimes: number[] = [];
   const contextTimes: number[] = [];
   const contextSizes: number[] = [];
+  const memoryTimes: number[] = [];
+  const memorySizes: number[] = [];
   for (let i = 0; i < 35; i++) {
     let start = performance.now();
     const searchResult = search(db, i % 2 ? "searchable" : "文献", "active", 0);
@@ -80,6 +126,25 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     });
     contextSizes.push(Buffer.byteLength(JSON.stringify(context)));
     contextTimes.push(performance.now() - start);
+    start = performance.now();
+    const text = memoryMarkdown(db, "test", { days: 30, limit: 50, now });
+    memoryTimes.push(performance.now() - start);
+    memorySizes.push(Buffer.byteLength(text));
+    assert.match(text, /## 远期截止[\s\S]*截止.*\n/);
+    assert.ok(text.includes(far.id));
+    assert.ok(text.includes(pendingChange));
+    assert.ok(text.includes("## 近期记录") && text.includes("## 实际结束"));
+    assert.ok(!text.includes("未保存进计划的建议"));
+    const inProgress = text.slice(
+      text.indexOf("## 当前"),
+      text.indexOf("## 接下来"),
+    );
+    assert.ok(!inProgress.includes(waiting.id));
+    assert.ok(
+      text
+        .slice(text.indexOf("## 等待与跟进"), text.indexOf("## 逾期截止"))
+        .includes(waiting.id),
+    );
   }
   const numbers = {
     commandP95Ms: p95(commands),
@@ -89,6 +154,8 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     recordPageP95Ms: p95(recordPageTimes),
     contextP95Ms: p95(contextTimes),
     contextBytesMax: Math.max(...contextSizes),
+    memoryP95Ms: p95(memoryTimes),
+    memoryBytesMax: Math.max(...memorySizes),
   };
   console.log("PERFORMANCE_SERVICE", JSON.stringify(numbers));
   assert.ok(numbers.commandP95Ms <= 100);
@@ -97,5 +164,8 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   assert.ok(numbers.recordSearchP95Ms <= 200);
   assert.ok(numbers.recordPageP95Ms <= 100);
   assert.ok(numbers.contextP95Ms <= 200);
+  assert.ok(numbers.memoryBytesMax <= 24_000);
+  assert.ok(numbers.memoryP95Ms <= 200);
+  assert.equal(getItem(db, far.id)?.dueDate, addDays(today, 60));
   db.close();
 });

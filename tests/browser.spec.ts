@@ -1132,17 +1132,23 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   const pathname = testInfo.outputPath("next-week.planner-changes.json");
   const raw = JSON.stringify(file, null, 2);
   await writeFile(pathname, raw);
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [
-      "cli/planner.js",
-      "--server",
-      host.origin,
-      "changes",
-      "load",
-      pathname,
-      "--json",
-    ],
+  const run = promisify(execFile);
+  const release = testInfo.outputPath("candidate");
+  const prefix = testInfo.outputPath("installed");
+  await run("npm", ["run", "--silent", "pack:cli", "--", release]);
+  await run("npm", [
+    "install",
+    "-g",
+    "--offline",
+    "--no-audit",
+    "--no-fund",
+    "--prefix",
+    prefix,
+    join(release, "planner-cli.tgz"),
+  ]);
+  const { stdout } = await run(
+    join(prefix, "bin", "planner"),
+    ["--server", host.origin, "changes", "load", pathname, "--json"],
     { env: { ...process.env, XDG_CONFIG_HOME: testInfo.outputDir } },
   );
   expect(JSON.parse(stdout).url).toBe("/?changes=" + file.id);
@@ -1180,6 +1186,25 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     .getByRole("textbox", { name: "记录正文", exact: true })
     .fill("我修订后的报告");
   await activate(add.getByRole("button", { name: "完成编辑", exact: true }));
+  const report = add.locator(".change-member").filter({ hasText: "新增记录" });
+  await activate(report.locator(".change-extra-fields summary"));
+  await activate(
+    report.getByRole("button", { name: "编辑关联事项", exact: true }),
+  );
+  await activate(
+    report.getByRole("button", { name: "添加关联事项", exact: true }),
+  );
+  await report.getByRole("searchbox").fill("阅读综述");
+  await activate(
+    report.getByRole("button", {
+      name: "资料审阅主线 / 阅读综述",
+      exact: true,
+    }),
+  );
+  await report
+    .getByRole("combobox", { name: "关联角色 1" })
+    .selectOption("source");
+  await activate(report.getByRole("button", { name: "完成编辑", exact: true }));
   const titleField = revise.locator(".change-field").filter({
     has: page.getByRole("button", { name: "编辑标题", exact: true }),
   });
@@ -1211,6 +1236,9 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     await expect(
       second.getByRole("button", { name: "编辑记录正文", exact: true }),
     ).toHaveText("我修订后的报告");
+    await expect(
+      second.getByRole("button", { name: "编辑关联事项", exact: true }),
+    ).toHaveText("资料审阅主线 / 阅读综述（派生来源）");
   } finally {
     await other.close();
   }
@@ -1223,6 +1251,16 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   await page.screenshot({
     path: testInfo.outputPath("change-review.png"),
     animations: "disabled",
+  });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await page.screenshot({
+    path: testInfo.outputPath("change-review-dark.png"),
+    animations: "disabled",
+  });
+  await page.emulateMedia({
+    colorScheme: "light",
+    reducedMotion: "no-preference",
   });
   await panel
     .locator(".change-review")
@@ -1245,6 +1283,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     await page.request.get(host.origin + "/api/records/" + newRecord)
   ).json();
   expect(record.body).toBe("我修订后的报告");
+  expect(record.links).toEqual([{ itemId: future, role: "source" }]);
   expect(await readFile(pathname, "utf8")).toBe(raw);
   await activate(
     panel.getByRole("button", { name: "撤销这批修改", exact: true }),
@@ -1374,4 +1413,366 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
     (await boot()).items.find((item: { id: string }) => item.id === id);
   await expect.poll(async () => (await currentItem()).plannedDate).toBeNull();
   expect((await currentItem()).dueDate).toBe(today);
+});
+
+for (const [latency, interrupted] of [
+  [0, false],
+  [300, false],
+  [900, false],
+  [900, true],
+] as const) {
+  test(`Release — one apply click with ${latency} ms HTTP delay${interrupted ? " and lost response" : ""}`, async ({
+    page,
+    host,
+  }, info) => {
+    page.setDefaultTimeout(9000);
+    await ready(page, host.origin);
+    const path = "/api/agent/v1/changes/";
+    const json = async (uri: string) =>
+      (await page.request.get(host.origin + uri)).json();
+    const post = (uri: string, data: object) =>
+      page.request.post(host.origin + uri, {
+        headers: { Origin: host.origin },
+        data,
+      });
+    const today = new Date().toLocaleDateString("en-CA", {
+      timeZone: "Asia/Shanghai",
+    });
+    const oldPlan = addDays(today, 1),
+      proposed = addDays(today, 3),
+      finalPlan = addDays(today, 2),
+      due = addDays(today, 4);
+    const { epoch, revision } = await json("/api/bootstrap");
+    const clientId = randomUUID();
+    const item = randomUUID(),
+      oldRoot = randomUUID(),
+      newRoot = randomUUID(),
+      removed = randomUUID(),
+      fresh = randomUUID();
+    const setup = await post("/api/agent/v1/apply", {
+      clientId,
+      commandId: randomUUID(),
+      epoch,
+      baseRevision: revision,
+      payload: {
+        kind: "agentBatch",
+        summary: "Timeline setup",
+        actions: [
+          { kind: "create", id: oldRoot, title: "第一条主线" },
+          { kind: "create", id: newRoot, title: "第二条主线" },
+          { kind: "create", id: item, title: "项目例会", parentId: oldRoot },
+          {
+            kind: "update",
+            id: item,
+            fields: { plannedDate: oldPlan, dueDate: due },
+            base: { plannedDate: null, dueDate: null },
+          },
+          { kind: "create", id: removed, title: "拟取消的保留项目" },
+          {
+            kind: "update",
+            id: removed,
+            fields: { plannedDate: today },
+            base: { plannedDate: null },
+          },
+        ],
+      },
+    });
+    expect(setup.ok()).toBeTruthy();
+    const prepared = await json("/api/bootstrap");
+    const id = randomUUID(),
+      scheduleGroup = randomUUID(),
+      newGroup = randomUUID(),
+      ignoredGroup = randomUUID();
+    const loaded = await post(path + "load", {
+      name: "week.json",
+      file: {
+        format: "personal-planner.changes",
+        version: 1,
+        id,
+        epoch,
+        baseRevision: prepared.revision,
+        groups: [
+          {
+            id: scheduleGroup,
+            title: "例会重新安排",
+            actions: [
+              { kind: "move", id: item, parentId: newRoot },
+              {
+                kind: "update",
+                id: item,
+                fields: { plannedDate: proposed, dueDate: proposed },
+                base: { plannedDate: oldPlan, dueDate: due },
+              },
+            ],
+          },
+          {
+            id: newGroup,
+            title: "补一项观察",
+            actions: [
+              {
+                kind: "create",
+                id: fresh,
+                title: "记录会议进展",
+                parentId: newRoot,
+                attention: "next",
+              },
+            ],
+          },
+          {
+            id: ignoredGroup,
+            title: "拟议取消",
+            actions: [{ kind: "cancel", id: removed }],
+          },
+        ],
+      },
+    });
+    expect(loaded.ok()).toBeTruthy();
+
+    let reviewRequests = 0,
+      discardNextSubmit = interrupted,
+      hideReadback = false,
+      disconnect = false;
+    const submits: unknown[] = [];
+    const delay = () =>
+      new Promise((resolve) => setTimeout(resolve, latency / 2));
+    await page.route("**" + path + id, async (route) => {
+      if (hideReadback) await route.abort("failed");
+      else await route.continue();
+    });
+    await page.route("**" + path + id + "/review", async (route) => {
+      reviewRequests++;
+      const request = route.request().postDataJSON();
+      if (disconnect) {
+        await route.abort("internetdisconnected");
+        return;
+      }
+      await delay();
+      const response = await route.fetch();
+      await delay();
+      if (request.submit) {
+        submits.push(request);
+        if (discardNextSubmit) {
+          discardNextSubmit = false;
+          hideReadback = true;
+          await route.abort("failed");
+          return;
+        }
+        hideReadback = false;
+      }
+      await route.fulfill({ response });
+    });
+    await page.goto(host.origin + "/?changes=" + id);
+    const dialog = page.getByRole("dialog", { name: "审阅变更文件" });
+    const group = dialog
+      .locator(".change-group")
+      .filter({ hasText: "例会重新安排" });
+    const preview = dialog.locator(".change-timeline");
+    await expect(preview.locator("summary").first()).toHaveText(
+      /时间线预览 · 2 项/,
+    );
+    await preview.locator("summary").first().click();
+    await expect(
+      preview.getByText(new RegExp("拟应用 第二条主线.*" + proposed)),
+    ).toBeVisible();
+    await preview
+      .getByRole("button", { name: "当前安排", exact: true })
+      .click();
+    await expect(
+      preview.getByText(new RegExp("当前 第一条主线.*" + oldPlan)),
+    ).toBeVisible();
+    await expect(
+      preview.getByText("拟取消的保留项目", { exact: true }),
+    ).toHaveCount(0);
+    if (latency === 0) {
+      await page.screenshot({
+        path: info.outputPath("review-timeline.png"),
+        animations: "disabled",
+      });
+    }
+    await preview.locator("summary").first().click();
+
+    const dueField = group.locator(".change-field").filter({
+      has: page.getByRole("button", { name: "编辑截止日", exact: true }),
+    });
+    await dueField
+      .getByRole("button", { name: "保留当前值", exact: true })
+      .click();
+    const freshGroup = dialog
+      .locator(".change-group")
+      .filter({ hasText: "补一项观察" });
+    await freshGroup.getByRole("checkbox").uncheck();
+    await freshGroup.getByRole("checkbox").check();
+    const planButton = group.getByRole("button", {
+      name: "编辑计划日",
+      exact: true,
+    });
+    await planButton.click();
+    const input = group.getByLabel("计划日", { exact: true });
+    if (interrupted) {
+      disconnect = true;
+      await input.fill(addDays(today, 5));
+      await expect(
+        dialog.getByText("连接中断。已保留本机审阅草稿。"),
+      ).toBeVisible();
+      await page.reload();
+      await expect(planButton).toHaveText(addDays(today, 5));
+      await expect(
+        dialog.getByText("连接中断。已保留本机审阅草稿。"),
+      ).toBeVisible();
+      disconnect = false;
+      await dialog.getByRole("button", { name: "重试同步草稿" }).click();
+      await planButton.click();
+    }
+    const moment = performance.now();
+    await input.fill(finalPlan);
+    await expect(input).toHaveValue(finalPlan);
+    const inputMs = performance.now() - moment;
+    await group.getByRole("button", { name: "完成编辑", exact: true }).click();
+    const apply = dialog.getByRole("button", { name: /应用所选变更/ });
+    await expect(apply).toBeEnabled();
+    expect(
+      (await json("/api/bootstrap")).items.find(
+        ({ id }: { id: string }) => id === item,
+      ).plannedDate,
+    ).toBe(oldPlan);
+    const pressed = performance.now();
+    await apply.click();
+    if (interrupted)
+      await dialog.getByRole("button", { name: "核对上次提交" }).click();
+    await expect(dialog.getByText("已应用所选变更")).toBeVisible();
+    const elapsed = performance.now() - pressed;
+    const actual = await json("/api/bootstrap");
+    expect(actual.revision).toBe(prepared.revision + 1);
+    expect(
+      actual.items.find(({ id }: { id: string }) => id === item),
+    ).toMatchObject({
+      parentId: newRoot,
+      plannedDate: finalPlan,
+      dueDate: due,
+    });
+    expect(
+      actual.items.find(({ id }: { id: string }) => id === removed).lifecycle,
+    ).toBe("open");
+    expect(
+      actual.items.find(({ id }: { id: string }) => id === fresh),
+    ).toBeTruthy();
+    expect(submits.length).toBe(interrupted ? 2 : 1);
+    if (submits.length === 2) expect(submits[0]).toEqual(submits[1]);
+    console.log(
+      "REVIEW_LATENCY",
+      JSON.stringify({
+        browser: info.project.name,
+        latency,
+        interrupted,
+        inputMs,
+        clickToResultMs: elapsed,
+        reviewRequests,
+        submitRequests: submits.length,
+      }),
+    );
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await nav(page, "日程").click();
+    await expect(
+      page.getByRole("button", {
+        name: new RegExp("项目例会.*" + finalPlan + ".*计划日"),
+      }),
+    ).toBeVisible();
+    await page.goto(host.origin + "/?changes=" + id);
+    await dialog.getByRole("button", { name: "撤销这批修改" }).click();
+    await expect
+      .poll(
+        async () =>
+          (await json("/api/bootstrap")).items.find(
+            ({ id }: { id: string }) => id === item,
+          ).plannedDate,
+      )
+      .toBe(oldPlan);
+  });
+}
+
+test("Release — same-field conflict can be explicitly rebased in review", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  const base = "/api/agent/v1/changes/";
+  const boot = async () =>
+    (await page.request.get(host.origin + "/api/bootstrap")).json();
+  const post = (uri: string, data: object) =>
+    page.request.post(host.origin + uri, {
+      headers: { Origin: host.origin },
+      data,
+    });
+  const writer = randomUUID(),
+    id = randomUUID(),
+    group = randomUUID(),
+    file = randomUUID();
+  const command = async (payload: object) => {
+    const { epoch, revision } = await boot();
+    expect(
+      (
+        await post("/api/commands", {
+          clientId: writer,
+          commandId: randomUUID(),
+          epoch,
+          baseRevision: revision,
+          payload,
+        })
+      ).ok(),
+    ).toBeTruthy();
+  };
+  await command({ kind: "create", id, title: "会前准备" });
+  const { epoch, revision } = await boot();
+  expect(
+    (
+      await post(base + "load", {
+        name: "review.json",
+        file: {
+          format: "personal-planner.changes",
+          version: 1,
+          id: file,
+          epoch,
+          baseRevision: revision,
+          groups: [
+            {
+              id: group,
+              title: "改会议标题",
+              actions: [
+                {
+                  kind: "update",
+                  id,
+                  fields: { title: "原拟标题" },
+                  base: { title: "会前准备" },
+                },
+              ],
+            },
+          ],
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+  await command({
+    kind: "update",
+    id,
+    fields: { title: "另一设备修改" },
+    base: { title: "会前准备" },
+  });
+  await page.goto(host.origin + "/?changes=" + file);
+  const dialogue = page.getByRole("dialog", { name: "审阅变更文件" });
+  await expect(
+    dialogue.getByText(
+      "生成时 会前准备 · 服务器 另一设备修改 · 拟应用 原拟标题",
+    ),
+  ).toBeVisible();
+  const apply = dialogue.getByRole("button", { name: /应用所选变更/ });
+  await expect(apply).toBeDisabled();
+  await dialogue.getByRole("button", { name: "以服务器值为基线重审" }).click();
+  await dialogue
+    .getByRole("textbox", { name: "标题", exact: true })
+    .fill("人确认的最终标题");
+  await dialogue.getByRole("button", { name: "完成编辑", exact: true }).click();
+  expect((await boot()).items[0].title).toBe("另一设备修改");
+  await apply.click();
+  await expect(dialogue.getByText("已应用所选变更")).toBeVisible();
+  expect((await boot()).items[0].title).toBe("人确认的最终标题");
 });

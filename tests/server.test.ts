@@ -471,3 +471,67 @@ test("HTTPS — direct TLS, validated CA and exact HTTPS Origin", async () => {
     await storage.dispose();
   }
 });
+
+test("Release — default macOS production startup is empty, loopback-only and durable", async () => {
+  const storage = await temporary();
+  const { loadProduction } = await import("../server/config.js");
+  const config = loadProduction(undefined, storage.directory);
+  assert.equal(config.bind, "127.0.0.1");
+  assert.deepEqual(config.allowedIps, ["127.0.0.1"]);
+  assert.equal(config.loopback, false);
+  assert.throws(
+    () => loadProduction(join(storage.directory, "explicit-missing.yaml")),
+    /ENOENT/,
+  );
+  const assets = join(storage.directory, "public");
+  const port = await freePort();
+  let application: Awaited<ReturnType<typeof serve>> | undefined;
+  const fixture = { ...config, port };
+  try {
+    await mkdir(assets);
+    await writeFile(
+      join(assets, "index.html"),
+      "<title>Personal Planner</title>",
+    );
+    application = await serve(fixture, {
+      assetDir: assets,
+      signals: false,
+      autoBackup: false,
+    });
+    const boot = () =>
+      fetch(application!.origin + "/api/bootstrap").then((res) => res.json());
+    const initial = await boot();
+    assert.equal(initial.items.length, 0);
+    assert.equal(initial.inboxRecords, 0);
+    const record = randomUUID();
+    const response = await fetch(application.origin + "/api/commands", {
+      method: "POST",
+      headers: {
+        Origin: application.origin,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        clientId: randomUUID(),
+        commandId: randomUUID(),
+        epoch: initial.epoch,
+        baseRevision: initial.revision,
+        payload: { kind: "recordCreate", id: record, body: "首次启动记录" },
+      }),
+    });
+    assert.equal(response.status, 200);
+    await application.stop();
+    application = await serve(fixture, {
+      assetDir: assets,
+      signals: false,
+      autoBackup: false,
+    });
+    assert.equal((await boot()).inboxRecords, 1);
+    const captured = await fetch(
+      application.origin + "/api/records/" + record,
+    ).then((res) => res.json());
+    assert.equal(captured.body, "首次启动记录");
+  } finally {
+    await application?.stop();
+    await storage.dispose();
+  }
+});

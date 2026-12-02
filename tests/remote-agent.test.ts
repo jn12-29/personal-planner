@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import packageInfo from "../cli/package.json" with { type: "json" };
 import { serve } from "../server/http.js";
 import { freePort, temporary } from "./helpers.ts";
 
@@ -27,24 +28,27 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
   try {
     await mkdir(assets);
     await writeFile(join(assets, "index.html"), "<title>Fixture</title>");
-    const { stdout } = await run("npm", [
-      "pack",
-      "./cli",
-      "--pack-destination",
-      storage.directory,
-      "--silent",
-    ]);
-    const tarball = join(storage.directory, stdout.trim());
-    await run("npm", [
-      "install",
-      "-g",
-      "--offline",
-      "--no-audit",
-      "--no-fund",
-      "--prefix",
-      temporaryPrefix,
-      tarball,
-    ]);
+    const release = join(storage.directory, "release");
+    await run("npm", ["run", "--silent", "pack:cli", "--", release]);
+    const tarball = join(release, "planner-cli.tgz");
+    assert.equal(
+      (await readFile(join(release, "SHA256SUMS"), "utf8")).trim(),
+      createHash("sha256")
+        .update(await readFile(tarball))
+        .digest("hex") + "  planner-cli.tgz",
+    );
+    const install = () =>
+      run("npm", [
+        "install",
+        "-g",
+        "--offline",
+        "--no-audit",
+        "--no-fund",
+        "--prefix",
+        temporaryPrefix,
+        tarball,
+      ]);
+    await install();
     const executable = join(temporaryPrefix, "bin", "planner");
     const { PLANNER_SERVER: _existingServer, ...env } = process.env;
     const cliOptions = {
@@ -59,10 +63,18 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
 
     host = await serve(config, options);
     const origin = host.origin;
-    await cli("config", "set", "server", origin);
+    assert.equal(
+      (await run(executable, ["--version"], cliOptions)).stdout.trim(),
+      packageInfo.version,
+    );
+    const connection = await cli("config", "set", "server", origin);
+    await install();
+    assert.deepEqual(await cli("config", "show"), connection);
     const doctor = await cli("doctor");
     assert.equal(doctor.mode, "production");
     assert.equal(doctor.apiVersion, 1);
+    assert.equal(doctor.cliVersion, packageInfo.version);
+    assert.equal(doctor.serverVersion, packageInfo.version);
     const describe = await cli("describe", "--json");
     assert.equal(describe.writes.apply.path, "/api/agent/v1/apply");
     const alpha = await cli(

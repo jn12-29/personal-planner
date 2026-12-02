@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agentActionSchema, idSchema } from "./commands.ts";
-import { recordSourceSchema } from "./records.ts";
+import { recordLinkSchema, recordSourceSchema } from "./records.ts";
+import type { CommandError, CommandResult } from "./model.ts";
 
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const summary = z.string().trim().min(1).max(200);
@@ -20,6 +21,7 @@ export const changeFileSchema = z.strictObject({
         id: idSchema,
         title: summary,
         reason: reason.default(""),
+        refs: z.array(recordSourceSchema).max(100).optional(),
         dependsOn: z.array(idSchema).max(20).default([]),
         actions: z.array(agentActionSchema).min(1).max(100),
       }),
@@ -42,6 +44,7 @@ export const editValueSchema = z.union([
   z.boolean(),
   z.number().finite(),
   z.null(),
+  z.array(recordLinkSchema).max(100),
 ]);
 export const editKeys = [
   "title",
@@ -55,6 +58,8 @@ export const editKeys = [
   "occurredOn",
   "triaged",
   "role",
+  "itemId",
+  "links",
   "period",
   "interval",
   "endDate",
@@ -74,6 +79,7 @@ const edit = z
     key: editKeySchema,
     value: editValueSchema.optional(),
     keep: z.boolean().optional(),
+    confirmedBase: editValueSchema.optional(),
   })
   .refine((value) => value.keep === true || value.value !== undefined);
 export const changeDraftSchema = z.strictObject({
@@ -88,6 +94,11 @@ export const changeSelectionSchema = z.strictObject({
   epoch: idSchema,
   baseRevision: revision,
   draftRevision: revision,
+});
+export const changeReviewSchema = changeSelectionSchema.extend({
+  selected: changeDraftSchema.shape.selected,
+  edits: changeDraftSchema.shape.edits,
+  submit: z.boolean(),
 });
 export const changeSetSchema = z.strictObject({
   name: z.string(),
@@ -113,6 +124,8 @@ export const changeSetSchema = z.strictObject({
       actions: z.array(agentActionSchema),
       undoId: idSchema,
       editedGroups: z.array(idSchema),
+      commandBaseRevision: revision.optional(),
+      submittedDraftRevision: revision.optional(),
     })
     .nullable(),
 });
@@ -124,6 +137,7 @@ export type ChangeEdit = ChangeDraft["edits"][number];
 export type EditKey = ChangeEdit["key"];
 export type EditValue = z.output<typeof editValueSchema>;
 export type ChangeSelection = z.output<typeof changeSelectionSchema>;
+export type ChangeReviewRequest = z.output<typeof changeReviewSchema>;
 export type AgentAction = z.output<typeof agentActionSchema>;
 
 export interface ChangeDifference {
@@ -137,7 +151,24 @@ export interface ChangeField {
   original: EditValue;
   current: EditValue;
   canKeep: boolean;
-  options?: EditValue[];
+  base?: EditValue;
+}
+
+export interface ChangePreview extends CommandResult {
+  selected: string[];
+  required: string[];
+  changes: ChangeDifference[];
+  baseRevision: number;
+  draftRevision: number;
+  dependencies: { groupId: string; requires: string[] }[];
+}
+
+export interface ChangeReviewResponse {
+  draft: ChangeDraft;
+  preview?: ChangePreview;
+  applied?: CommandResult;
+  appliedGroups?: number;
+  error?: CommandError;
 }
 
 export function riskyChange(group: ChangeGroup) {
@@ -167,13 +198,13 @@ export const editableKeys = (action: AgentAction): readonly EditKey[] => {
     case "move":
       return ["parentId", "attention", "beforeId", "order"];
     case "recordCreate":
-      return ["body", "occurredOn", "triaged"];
+      return ["body", "occurredOn", "triaged", "links"];
     case "recordUpdate":
       return ["body", "occurredOn", "triaged"].filter(
         (key) => key in action.fields,
       ) as EditKey[];
     case "recordLink":
-      return ["role"];
+      return ["itemId", "role"];
     case "repeat":
       return ["period", "interval", "endDate"];
     case "complete":

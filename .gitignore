@@ -40,3 +40,6 @@ memory.md
 personal-planner-cli-*.tgz
 
 /PersonalPlanner-Design-v1.zip
+
+/release/
+planner-cli.tgz

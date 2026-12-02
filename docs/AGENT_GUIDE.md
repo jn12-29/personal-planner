@@ -4,10 +4,11 @@
 
 ## 从另一台设备连接
 
-在任意能打开 Planner 网页的设备安装 Node.js 24 或更新版本。把发布包 `personal-planner-cli-1.1.0.tgz` 复制到该设备。源码目录可用 `npm pack ./cli` 生成同一安装包。
+在能打开工作区的设备安装 Node.js 24 或更新版本。下载对应 [GitHub Release](https://github.com/jn12-29/personal-planner/releases) 的 `planner-cli.tgz`。私有仓库需要登录并具备权限。
 
 ```sh
-npm install -g ./personal-planner-cli-1.1.0.tgz
+npm install -g ./planner-cli.tgz
+planner --version
 planner config set server http://TAILSCALE_IP:PORT
 planner doctor
 planner --help
@@ -40,8 +41,10 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
    planner changes show --json
    ```
 
-3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。确认底部计数后点「应用所选变更」。打开日程的「时间线」查看日期落点。
+3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
+
+文件级 `refs` 是所有组共享的依据。只支持一个独立建议的来源放在该组的 `refs` 中。修改已有字段时在 `base` 写入生成建议时读到的字段原值，便于和用户并发编辑的当前值比较。关联同文件新增事项时，使用该事项的 ID，保留创建组与引用组的依赖。
 
 CLI 也可审阅并应用已获授权的明确选择，预览会包含网页草稿的最终编辑值。
 

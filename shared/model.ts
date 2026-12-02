@@ -114,6 +114,11 @@ export interface CommandError {
   actionIndex?: number;
   groupId?: string;
   field?: string;
+  fieldValues?: {
+    base: string | number | boolean | null;
+    current: string | number | boolean | null;
+    proposed: string | number | boolean | null;
+  };
   recordConflict?: {
     id: string;
     revision: number;
