@@ -75,7 +75,7 @@ export function agentRequest(dataDir: string, path: string, body?: object) {
     const req = request(
       {
         socketPath: agentSocketPath(dataDir),
-        path: "/v1" + path,
+        path: "/v2" + path,
         method: body ? "POST" : "GET",
         headers: body ? { "Content-Type": "application/json" } : {},
       },

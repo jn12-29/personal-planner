@@ -54,6 +54,8 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
    planner changes load intent.json --context snapshot.json
    ```
 
+   如果连接中断，CLI 会给出核对用的审阅 ID 和重试文件。用 `planner changes load --file PATH` 重发同一次送审。
+
 3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
 
@@ -75,4 +77,4 @@ planner changes apply FILE_UUID --file selection.json --json
 
 ## 宿主机 Unix socket
 
-保留 `npm run --silent agent -- describe` 等本机命令。生产 YAML 使用 `agent.enabled: true` 启用同一系统用户可用的 Unix socket，开发默认启用。该配置只控制 socket。可用 `--config /absolute/path/to/production.yaml` 或 `--dev` 指定环境。原 Unix socket 路由与网页使用同一套业务命令。
+用 `npm run --silent agent -- describe` 查看 Unix socket 上的 Agent API v2。生产 YAML 使用 `agent.enabled: true` 启用同一系统用户可用的 Unix socket，开发默认启用。该配置只控制 socket。可用 `--config /absolute/path/to/production.yaml` 或 `--dev` 指定环境。Unix socket 路由与网页使用同一套业务命令。

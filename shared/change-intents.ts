@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { changeLoadSchema } from "./change-sets.ts";
 import { idSchema, reversibleItemCommands } from "./commands.ts";
 import { recordLinkSchema, reversibleRecordCommands } from "./records.ts";
 
@@ -59,7 +60,10 @@ const description = {
   reason: z.string().max(1200).default(""),
   refs: refs.default([]),
 };
-export const changePrepareSchema = z.strictObject({
+export const changeIntentLoadSchema = z.strictObject({
+  id: idSchema,
+  name: changeLoadSchema.shape.name,
+  replace: changeLoadSchema.shape.replace,
   context: z
     .strictObject({
       epoch: idSchema,

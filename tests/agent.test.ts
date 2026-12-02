@@ -45,7 +45,7 @@ test("AG01–AG04 — local CLI, atomic preview/apply, concurrency and browser u
   const socket = agentSocketPath(storage.dataDir);
   assert.equal((await lstat(dirname(socket))).mode & 0o777, 0o700);
   assert.equal((await lstat(socket)).mode & 0o777, 0o600);
-  assert.equal((await fetch(host.origin + "/v1/describe")).status, 404);
+  assert.equal((await fetch(host.origin + "/v2/describe")).status, 404);
 
   const cli = (args: string[], body?: object) =>
     new Promise<{ status: number; data: unknown }>((resolve, reject) => {
@@ -73,7 +73,7 @@ test("AG01–AG04 — local CLI, atomic preview/apply, concurrency and browser u
     });
   const describe = await cli(["describe"]);
   assert.equal(describe.status, 0);
-  assert.equal((describe.data as { apiVersion: number }).apiVersion, 1);
+  assert.equal((describe.data as { apiVersion: number }).apiVersion, 2);
   assert.ok(
     (describe.data as { schemas: { batch: { properties: object } } }).schemas
       .batch.properties,

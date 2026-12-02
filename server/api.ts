@@ -37,7 +37,7 @@ export function api(
     }),
   );
   router.use(jsonRequests);
-  router.use("/agent/v1", agentRoutes(db, mode, "/api/agent/v1"));
+  router.use("/agent/v2", agentRoutes(db, mode, "/api/agent/v2"));
   router.use(plannerReads(db));
 
   router.get("/health", (_req, res) => {

@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { prepareChangeFile } from "../server/change-intents.ts";
-import {
-  activeChangeSet,
-  loadChangeSet,
-  reviewChanges,
-} from "../server/change-sets.ts";
+import { loadChangeIntent } from "../server/change-intents.ts";
+import { activeChangeSet, reviewChanges } from "../server/change-sets.ts";
 import { getItem, head } from "../server/db.ts";
 import { PlannerError } from "../server/errors.ts";
 import { getRecord } from "../server/records.ts";
@@ -19,7 +15,9 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
   const source = randomUUID();
   send({ kind: "recordCreate", id: source, body: "已完成第一稿" });
   const context = head(db);
-  const file = prepareChangeFile(db, {
+  const request = {
+    id: randomUUID(),
+    name: "review.json",
     context,
     intent: {
       refs: [{ record: "已完成第一稿" }],
@@ -53,7 +51,9 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
         },
       ],
     },
-  });
+  };
+  const staged = loadChangeIntent(db, request);
+  const { file } = staged;
   const [work, notes] = file.groups;
   const [, reading] = work.actions;
   const [note] = notes.actions;
@@ -67,13 +67,15 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
   assert.deepEqual(file.refs, [
     { type: "record", id: source, revision: context.revision },
   ]);
-  assert.equal(activeChangeSet(db), null);
+  assert.deepEqual(activeChangeSet(db), staged);
   assert.deepEqual(head(db), context);
   assert.equal(getItem(db, reading.id), null);
-  const staged = loadChangeSet(db, { name: "review.json", file });
-  assert.equal(
-    loadChangeSet(db, { name: "review.json", file }).file.id,
-    file.id,
+  assert.deepEqual(loadChangeIntent(db, request), staged);
+  assert.throws(
+    () => loadChangeIntent(db, { ...request, name: "another.json" }),
+    (error) =>
+      error instanceof PlannerError &&
+      error.details.code === "COMMAND_ID_REUSED",
   );
   const result = reviewChanges(
     db,
@@ -95,6 +97,7 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
   assert.deepEqual(getRecord(db, note.id)?.links, [
     { itemId: reading.id, role: "related" },
   ]);
+  assert.equal(loadChangeIntent(db, request).state, "applied");
   db.close();
 });
 
@@ -106,8 +109,9 @@ test("Short intents identify ambiguous targets and reject stale or missing conte
   const intent = {
     actions: [{ kind: "move", item: "复核", attention: "next" }],
   };
+  const submit = { id: randomUUID(), name: "open.json", intent };
   assert.throws(
-    () => prepareChangeFile(db, { intent, context }),
+    () => loadChangeIntent(db, { ...submit, context }),
     (error) =>
       error instanceof PlannerError &&
       error.details.code === "AMBIGUOUS_TARGET" &&
@@ -118,28 +122,38 @@ test("Short intents identify ambiguous targets and reject stale or missing conte
         .join(",") === "乙 / 复核,甲 / 复核",
   );
   assert.throws(
-    () => prepareChangeFile(db, { intent }),
+    () => loadChangeIntent(db, submit),
     (error) =>
       error instanceof PlannerError &&
       error.details.code === "CONTEXT_REQUIRED",
   );
-  const resolved = prepareChangeFile(db, {
+  const staged = loadChangeIntent(db, {
+    ...submit,
     context,
     intent: { actions: [{ ...intent.actions[0], item: { id: first } }] },
   });
-  assert.equal(resolved.groups[0].actions[0].id, first);
-  const staged = loadChangeSet(db, { name: "open.json", file: resolved });
+  assert.equal(staged.file.groups[0].actions[0].id, first);
   create("并发事项");
   assert.throws(
-    () => prepareChangeFile(db, { intent, context }),
+    () =>
+      loadChangeIntent(db, {
+        ...submit,
+        id: randomUUID(),
+        context,
+        replace: true,
+      }),
     (error) =>
       error instanceof PlannerError &&
       error.details.code === "REVISION_CHANGED",
   );
-  const fresh = prepareChangeFile(db, {
+  assert.deepEqual(activeChangeSet(db), staged);
+  const fresh = loadChangeIntent(db, {
+    id: randomUUID(),
+    name: "fresh.json",
+    replace: true,
     intent: { actions: [{ kind: "create", title: "纯新增不需要快照" }] },
   });
-  assert.equal(fresh.baseRevision, head(db).revision);
-  assert.deepEqual(activeChangeSet(db), staged);
+  assert.equal(fresh.file.baseRevision, head(db).revision);
+  assert.deepEqual(activeChangeSet(db), fresh);
   db.close();
 });

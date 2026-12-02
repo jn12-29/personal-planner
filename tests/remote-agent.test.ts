@@ -72,14 +72,14 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.deepEqual(await cli("config", "show"), connection);
     const doctor = await cli("doctor");
     assert.equal(doctor.mode, "production");
-    assert.equal(doctor.apiVersion, 1);
+    assert.equal(doctor.apiVersion, 2);
     assert.equal(doctor.cliVersion, packageInfo.version);
     assert.equal(doctor.serverVersion, packageInfo.version);
     const describe = await cli("describe", "--json");
-    assert.equal(describe.writes.apply.path, "/api/agent/v1/apply");
+    assert.equal(describe.writes.apply.path, "/api/agent/v2/apply");
     assert.equal(
-      describe.prepares.changes.path,
-      "/api/agent/v1/changes/prepare",
+      describe.writes.changesLoad.path,
+      "/api/agent/v2/changes/load",
     );
     const alpha = await cli(
       "item",
@@ -114,7 +114,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
         actions: [{ kind: "complete", id: item.id }],
       },
     };
-    const crossOrigin = await fetch(origin + "/api/agent/v1/apply", {
+    const crossOrigin = await fetch(origin + "/api/agent/v2/apply", {
       method: "POST",
       headers: {
         Origin: "https://unlisted.example",
@@ -125,7 +125,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.equal(crossOrigin.status, 403);
     const fakeHost = await new Promise<number>((resolve, reject) => {
       const req = request(
-        origin + "/api/agent/v1/describe",
+        origin + "/api/agent/v2/describe",
         { headers: { Host: "unlisted.example" } },
         (res) => {
           res.resume();
@@ -165,7 +165,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       (await cli("record", "list", "--scope", "home")).rows[0].id,
       recordId,
     );
-    const memory = await fetch(origin + "/api/agent/v1/memory.md");
+    const memory = await fetch(origin + "/api/agent/v2/memory.md");
     assert.match(memory.headers.get("content-type") ?? "", /^text\/markdown/);
     assert.equal(memory.headers.get("cache-control"), "no-store");
     const summary = await memory.text();
@@ -205,6 +205,33 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       "context.json",
     );
     const file = staged.file;
+    await writeFile(
+      join(storage.directory, "retry.json"),
+      JSON.stringify({
+        id: file.id,
+        name: "intent.json",
+        context: { epoch: before.epoch, revision: before.revision },
+        intent,
+      }),
+    );
+    assert.deepEqual(
+      await cli("changes", "load", "--file", "retry.json"),
+      staged,
+    );
+    assert.ok(!Object.hasOwn(staged, "loadHash"));
+    await writeFile(
+      join(storage.directory, "complete.json"),
+      JSON.stringify(file),
+    );
+    await assert.rejects(
+      run(
+        executable,
+        ["changes", "load", "complete.json", "--replace"],
+        cliOptions,
+      ),
+      { code: 2 },
+    );
+    assert.equal((await fetch(origin + "/api/agent/v1/describe")).status, 404);
     assert.equal(file.groups[0].actions[0].parentId, item.id);
     assert.equal(staged.state, "open");
     assert.equal(staged.url, "/?changes=" + file.id);
@@ -226,7 +253,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     );
     assert.equal((await cli("changes", "show")).file.id, file.id);
     const draft = await fetch(
-      origin + "/api/agent/v1/changes/" + file.id + "/draft",
+      origin + "/api/agent/v2/changes/" + file.id + "/draft",
       {
         method: "POST",
         headers: { Origin: origin, "Content-Type": "application/json" },
@@ -276,9 +303,9 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     host = await serve({ ...config, allowedIps: ["100.64.0.2"] }, options);
     for (const path of [
       "/",
-      "/api/agent/v1/describe",
-      "/api/agent/v1/workspace",
-      "/api/agent/v1/memory.md",
+      "/api/agent/v2/describe",
+      "/api/agent/v2/workspace",
+      "/api/agent/v2/memory.md",
     ]) {
       const rejected: Response = await fetch(host.origin + path, {
         headers: { "X-Forwarded-For": "100.64.0.2" },

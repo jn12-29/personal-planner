@@ -35,6 +35,8 @@ planner config set server http://127.0.0.1:5173
 planner doctor
 ```
 
+从 1.x 升级时，将服务端和 CLI 一起更新至 2.0。Agent 使用 API v2，并通过短 JSON 意图送审。 [升级步骤](docs/OPERATIONS.md#发布与回滚)
+
 预发行版使用对应 Release 的固定 tag 下载地址。Agent 可以用事项名称或路径描述建议，直接用 `planner changes load` 送审，再交给你在网页编辑、预览和应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 
 [产品规格](design/PRODUCT_SPEC.md) · [参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [MIT](LICENSE)

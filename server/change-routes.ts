@@ -2,31 +2,26 @@ import express from "express";
 import { z } from "zod";
 import type { DatabaseSync } from "node:sqlite";
 import { idSchema } from "../shared/commands.ts";
-import { changePrepareSchema } from "../shared/change-intents.ts";
+import { changeIntentLoadSchema } from "../shared/change-intents.ts";
 import {
   changeDraftSchema,
-  changeFileSchema,
-  changeLoadSchema,
   changeSelectionSchema,
   changeReviewSchema,
 } from "../shared/change-sets.ts";
 import { reject } from "./errors.ts";
-import { prepareChangeFile } from "./change-intents.ts";
+import { loadChangeIntent } from "./change-intents.ts";
 import {
   activeChangeSet,
   changeView,
   discardChanges,
   getChangeSet,
-  loadChangeSet,
   reviewChanges,
   saveChangeDraft,
   syncChangeReview,
 } from "./change-sets.ts";
 
 export const changeSchemas = {
-  changePrepare: z.toJSONSchema(changePrepareSchema, { io: "input" }),
-  changeFile: z.toJSONSchema(changeFileSchema, { io: "input" }),
-  changeLoad: z.toJSONSchema(changeLoadSchema, { io: "input" }),
+  changeIntentLoad: z.toJSONSchema(changeIntentLoadSchema, { io: "input" }),
   changeDraft: z.toJSONSchema(changeDraftSchema, { io: "input" }),
   changeSelection: z.toJSONSchema(changeSelectionSchema, { io: "input" }),
   changeReview: z.toJSONSchema(changeReviewSchema, { io: "input" }),
@@ -57,11 +52,8 @@ export function changeRoutes(db: DatabaseSync) {
   router.get("/changes/:id", (req, res) =>
     res.json(changeView(db, getChangeSet(db, id(req.params.id)))),
   );
-  router.post("/changes/prepare", (req, res) =>
-    res.json(prepareChangeFile(db, req.body)),
-  );
   router.post("/changes/load", (req, res) => {
-    const set = loadChangeSet(db, req.body);
+    const set = loadChangeIntent(db, req.body);
     res.locals.command = "changesLoad";
     res.json(changeView(db, set));
   });

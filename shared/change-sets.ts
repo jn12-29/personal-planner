@@ -107,6 +107,7 @@ export const changeReviewSchema = changeSelectionSchema.extend({
 });
 export const changeSetSchema = z.strictObject({
   name: z.string(),
+  loadHash: z.string().optional(),
   file: changeFileSchema,
   loadedAt: z.iso.datetime(),
   state: z.enum(["open", "applied", "discarded", "undone"]),

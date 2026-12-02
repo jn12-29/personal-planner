@@ -1,13 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  changePrepareSchema,
+  changeIntentLoadSchema,
   type ChangeIntent,
   type IntentReference,
 } from "../shared/change-intents.ts";
 import { changeFileSchema } from "../shared/change-sets.ts";
 import { recordHeading } from "../shared/model.ts";
-import { inspectChangeFile } from "./change-sets.ts";
+import { findChangeSet, loadChangeSet } from "./change-sets.ts";
 import { getItem, head } from "./db.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
 import { paths } from "./queries.ts";
@@ -27,8 +27,8 @@ function baseFields(fields: object, original: object) {
   );
 }
 
-export function prepareChangeFile(db: DatabaseSync, input: unknown) {
-  const parsed = changePrepareSchema.safeParse(input);
+export function loadChangeIntent(db: DatabaseSync, input: unknown) {
+  const parsed = changeIntentLoadSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const errors = issue.code === "invalid_union" ? issue.errors.flat() : [];
@@ -44,12 +44,21 @@ export function prepareChangeFile(db: DatabaseSync, input: unknown) {
       ).join("."),
     });
   }
-  const { intent, context } = parsed.data;
+  const { id, name, replace, intent, context } = parsed.data;
+  const loadHash = createHash("sha256")
+    .update(JSON.stringify(parsed.data))
+    .digest("hex");
+  const existing = findChangeSet(db, id);
+  if (existing) {
+    if (existing.loadHash !== loadHash)
+      conflict("COMMAND_ID_REUSED", "相同送审 ID 已用于不同内容。");
+    return existing;
+  }
   const now = head(db);
   if (context && context.epoch !== now.epoch)
-    conflict("WORKSPACE_RESET", "工作区已更换，请重新读取后再准备变更。");
+    conflict("WORKSPACE_RESET", "工作区已更换，请重新读取后再送审。");
   if (context && context.revision !== now.revision)
-    conflict("REVISION_CHANGED", "工作区已变动，请重新读取后再准备变更。", {
+    conflict("REVISION_CHANGED", "工作区已变动，请重新读取后再送审。", {
       revision: now.revision,
     });
 
@@ -331,7 +340,7 @@ export function prepareChangeFile(db: DatabaseSync, input: unknown) {
   const file = changeFileSchema.safeParse({
     format: "personal-planner.changes",
     version: 1,
-    id: randomUUID(),
+    id,
     epoch: now.epoch,
     baseRevision: now.revision,
     title,
@@ -343,6 +352,5 @@ export function prepareChangeFile(db: DatabaseSync, input: unknown) {
     reject("INVALID_INTENT", "变更意图超出变更文件支持的范围。", {
       field: file.error.issues[0].path.join("."),
     });
-  inspectChangeFile(db, file.data);
-  return file.data;
+  return loadChangeSet(db, { name, file: file.data, replace }, loadHash);
 }

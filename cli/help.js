@@ -108,7 +108,7 @@ Use a unique exact item title or full path with " / ", an exact record heading, 
   ],
   "changes load": [
     "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
-    `Stage a short intent or a complete change file. Use - to read JSON from stdin. For existing targets in a short intent, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates.
+    `Stage a short JSON intent. Use - to read JSON from stdin. For existing targets, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates. If the connection is interrupted, use --file with the saved retry request printed by the CLI.
 
 Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. See planner changes --help for an example and planner describe --json for the schema.`,
   ],

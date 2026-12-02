@@ -1312,7 +1312,7 @@ test("A12 — month agenda follows the visible month and date edits", async ({
     await page.request.get(host.origin + "/api/bootstrap")
   ).json();
   const response = await page.request.post(
-    host.origin + "/api/agent/v1/apply",
+    host.origin + "/api/agent/v2/apply",
     {
       headers: { Origin: host.origin },
       data: {
@@ -1400,8 +1400,6 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     3,
   );
   const main = randomUUID(),
-    future = randomUUID(),
-    newRecord = randomUUID(),
     project = randomUUID();
   const start = async () =>
     (await page.request.get(host.origin + "/api/bootstrap")).json();
@@ -1444,58 +1442,46 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     ).ok(),
   ).toBeTruthy();
   const before = await start();
-  const addGroup = randomUUID(),
-    modifyGroup = randomUUID(),
-    cancelGroup = randomUUID();
-  const file = {
-    format: "personal-planner.changes",
-    version: 1,
-    id: randomUUID(),
-    epoch: before.epoch,
-    baseRevision: before.revision,
+  const intent = {
     title: "下周研究安排",
     groups: [
       {
-        id: addGroup,
         title: "添加阅读与记录",
         actions: [
           {
             kind: "create",
-            id: future,
             title: "阅读建议",
             attention: "next",
-            parentId: project,
+            parent: "资料审阅主线",
           },
           {
             kind: "recordCreate",
-            id: newRecord,
             body: "报告建议",
             triaged: true,
           },
         ],
       },
       {
-        id: modifyGroup,
         title: "修改已有事项",
         actions: [
           {
             kind: "update",
-            id: main,
+            item: "既有事项",
             fields: { title: "建议标题", notes: "建议新增说明" },
-            base: { title: "既有事项", notes: "" },
           },
         ],
       },
       {
-        id: cancelGroup,
         title: "考虑取消",
-        actions: [{ kind: "cancel", id: main }],
+        actions: [{ kind: "cancel", item: "既有事项" }],
       },
     ],
   };
-  const pathname = testInfo.outputPath("next-week.planner-changes.json");
-  const raw = JSON.stringify(file, null, 2);
+  const pathname = testInfo.outputPath("next-week.json");
+  const contextPath = testInfo.outputPath("context.json");
+  const raw = JSON.stringify(intent, null, 2);
   await writeFile(pathname, raw);
+  await writeFile(contextPath, JSON.stringify(before));
   const run = promisify(execFile);
   const release = testInfo.outputPath("candidate");
   const prefix = testInfo.outputPath("installed");
@@ -1512,10 +1498,24 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   ]);
   const { stdout } = await run(
     join(prefix, "bin", "planner"),
-    ["--server", host.origin, "changes", "load", pathname, "--json"],
+    [
+      "--server",
+      host.origin,
+      "changes",
+      "load",
+      pathname,
+      "--context",
+      contextPath,
+      "--json",
+    ],
     { env: { ...process.env, XDG_CONFIG_HOME: testInfo.outputDir } },
   );
-  expect(JSON.parse(stdout).url).toBe("/?changes=" + file.id);
+  const staged = JSON.parse(stdout);
+  const file = staged.file;
+  const [createdItem, createdRecord] = file.groups[0].actions;
+  const future = createdItem.id;
+  const newRecord = createdRecord.id;
+  expect(staged.url).toBe("/?changes=" + file.id);
   expect((await start()).revision).toBe(before.revision);
   const changeLink = page.getByRole("button", { name: /审阅变更文件/ });
   await activate(changeLink);
@@ -1585,7 +1585,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   expect((await start()).revision).toBe(before.revision);
   const view = async () =>
     (
-      await page.request.get(host.origin + "/api/agent/v1/changes/" + file.id)
+      await page.request.get(host.origin + "/api/agent/v2/changes/" + file.id)
     ).json();
   await expect
     .poll(async () => (await view()).groups[0].final[0].title)
@@ -1683,7 +1683,7 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
   const further = { id: randomUUID(), title: "跨年安排" };
   const pending = { id: randomUUID(), title: "不设日期的当前事项" };
   const futureDay = addDays(today, 40);
-  const updated = await page.request.post(host.origin + "/api/agent/v1/apply", {
+  const updated = await page.request.post(host.origin + "/api/agent/v2/apply", {
     headers: { Origin: host.origin },
     data: {
       clientId: randomUUID(),
@@ -1791,7 +1791,7 @@ for (const [latency, interrupted] of [
   }, info) => {
     page.setDefaultTimeout(9000);
     await ready(page, host.origin);
-    const path = "/api/agent/v1/changes/";
+    const path = "/api/agent/v2/changes/";
     const json = async (uri: string) =>
       (await page.request.get(host.origin + uri)).json();
     const post = (uri: string, data: object) =>
@@ -1811,9 +1811,8 @@ for (const [latency, interrupted] of [
     const item = randomUUID(),
       oldRoot = randomUUID(),
       newRoot = randomUUID(),
-      removed = randomUUID(),
-      fresh = randomUUID();
-    const setup = await post("/api/agent/v1/apply", {
+      removed = randomUUID();
+    const setup = await post("/api/agent/v2/apply", {
       clientId,
       commandId: randomUUID(),
       epoch,
@@ -1843,54 +1842,44 @@ for (const [latency, interrupted] of [
     });
     expect(setup.ok()).toBeTruthy();
     const prepared = await json("/api/bootstrap");
-    const id = randomUUID(),
-      scheduleGroup = randomUUID(),
-      newGroup = randomUUID(),
-      ignoredGroup = randomUUID();
+    const id = randomUUID();
     const loaded = await post(path + "load", {
+      id,
       name: "week.json",
-      file: {
-        format: "personal-planner.changes",
-        version: 1,
-        id,
-        epoch,
-        baseRevision: prepared.revision,
+      context: { epoch, revision: prepared.revision },
+      intent: {
         groups: [
           {
-            id: scheduleGroup,
             title: "例会重新安排",
             actions: [
-              { kind: "move", id: item, parentId: newRoot },
+              { kind: "move", item: { id: item }, parent: { id: newRoot } },
               {
                 kind: "update",
-                id: item,
+                item: { id: item },
                 fields: { plannedDate: proposed, dueDate: proposed },
-                base: { plannedDate: oldPlan, dueDate: due },
               },
             ],
           },
           {
-            id: newGroup,
             title: "补一项观察",
             actions: [
               {
                 kind: "create",
-                id: fresh,
                 title: "记录会议进展",
-                parentId: newRoot,
+                parent: { id: newRoot },
                 attention: "next",
               },
             ],
           },
           {
-            id: ignoredGroup,
             title: "拟议取消",
-            actions: [{ kind: "cancel", id: removed }],
+            actions: [{ kind: "cancel", item: { id: removed } }],
           },
         ],
       },
     });
     expect(loaded.ok()).toBeTruthy();
+    const fresh = (await loaded.json()).file.groups[1].actions[0].id;
 
     let reviewRequests = 0,
       discardNextSubmit = interrupted,
@@ -2090,7 +2079,7 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
   host,
 }) => {
   await ready(page, host.origin);
-  const base = "/api/agent/v1/changes/";
+  const base = "/api/agent/v2/changes/";
   const boot = async () =>
     (await page.request.get(host.origin + "/api/bootstrap")).json();
   const post = (uri: string, data: object) =>
@@ -2100,7 +2089,6 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
     });
   const writer = randomUUID(),
     id = randomUUID(),
-    group = randomUUID(),
     file = randomUUID();
   const command = async (payload: object) => {
     const { epoch, revision } = await boot();
@@ -2121,26 +2109,13 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
   expect(
     (
       await post(base + "load", {
+        id: file,
         name: "review.json",
-        file: {
-          format: "personal-planner.changes",
-          version: 1,
-          id: file,
-          epoch,
-          baseRevision: revision,
-          groups: [
-            {
-              id: group,
-              title: "改会议标题",
-              actions: [
-                {
-                  kind: "update",
-                  id,
-                  fields: { title: "原拟标题" },
-                  base: { title: "会前准备" },
-                },
-              ],
-            },
+        context: { epoch, revision },
+        intent: {
+          title: "改会议标题",
+          actions: [
+            { kind: "update", item: { id }, fields: { title: "原拟标题" } },
           ],
         },
       })

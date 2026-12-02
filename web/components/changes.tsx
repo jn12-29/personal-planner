@@ -24,7 +24,7 @@ import { useResource } from "../resource.ts";
 import { useWorkspace, workspace } from "../workspace.ts";
 import { Confirm, Modal } from "./primitives.tsx";
 
-const root = "/agent/v1/changes";
+const root = "/agent/v2/changes";
 type Staged = Omit<ChangeSet, "before"> & {
   groups: {
     id: string;
@@ -143,7 +143,7 @@ export function AgentSettings() {
       </a>
       <a
         className="button quiet"
-        href="/api/agent/v1/memory.md"
+        href="/api/agent/v2/memory.md"
         download="memory.md"
       >
         下载 memory.md

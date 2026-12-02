@@ -28,14 +28,14 @@ const writes = ["preview", "apply", "undo"] as const;
 export function agentRoutes(
   db: DatabaseSync,
   mode: Bootstrap["mode"],
-  prefix: "/v1" | "/api/agent/v1",
+  prefix: "/v2" | "/api/agent/v2",
 ) {
   const routes = express.Router();
   routes.use(plannerReads(db));
   routes.use(changeRoutes(db));
   routes.get("/describe", (_req, res) =>
     res.json({
-      apiVersion: 1,
+      apiVersion: 2,
       product: productName,
       mode,
       version: packageInfo.version,
@@ -52,14 +52,14 @@ export function agentRoutes(
         "/changes/current",
         "/changes/:id",
       ].map((path) => prefix + path),
-      prepares: {
-        changes: { path: prefix + "/changes/prepare", schema: "changePrepare" },
-      },
       writes: {
         preview: { path: prefix + "/preview", schema: "batch" },
         apply: { path: prefix + "/apply", schema: "batch" },
         undo: { path: prefix + "/undo", schema: "undo" },
-        changesLoad: { path: prefix + "/changes/load", schema: "changeLoad" },
+        changesLoad: {
+          path: prefix + "/changes/load",
+          schema: "changeIntentLoad",
+        },
         changesDraft: {
           path: prefix + "/changes/:id/draft",
           schema: "changeDraft",
@@ -108,7 +108,7 @@ export function agentRoutes(
         ? activeSql
         : activeSql + " AND attention = 'inbox' AND lifecycle = 'open'";
     const paged =
-      prefix !== "/v1" ||
+      prefix !== "/v2" ||
       req.query.limit !== undefined ||
       req.query.offset !== undefined;
     if (!paged && scope === "active") {
@@ -217,7 +217,7 @@ export async function startAgent(
   app.set("env", "production");
   app.disable("x-powered-by");
   app.use(jsonRequests);
-  app.use("/v1", agentRoutes(db, mode, "/v1"));
+  app.use("/v2", agentRoutes(db, mode, "/v2"));
   app.use(notFound, formatError);
   const server = createServer(app);
   server.listen(path);

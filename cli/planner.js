@@ -122,7 +122,7 @@ async function request(origin, path, body) {
   let response;
   let text;
   try {
-    response = await fetch(origin + "/api/agent/v1" + path, {
+    response = await fetch(origin + "/api/agent/v2" + path, {
       method: body === undefined ? "GET" : "POST",
       headers:
         body === undefined
@@ -136,7 +136,7 @@ async function request(origin, path, body) {
   } catch {
     throw new CliError(
       "NETWORK",
-      body === undefined || path === "/changes/prepare"
+      body === undefined
         ? "Connection failed. Check the server address and Tailnet."
         : "The result is unknown. Read the current state or retry the exact envelope and commandId.",
       5,
@@ -295,10 +295,10 @@ try {
     if (command === "doctor" && !operation) {
       const start = performance.now();
       const { apiVersion, mode, version } = await send("/describe");
-      if (apiVersion !== 1)
+      if (apiVersion !== 2)
         throw new CliError(
           "API_VERSION",
-          "This server does not provide Agent API v1. Install a CLI compatible with the server.",
+          "This server does not provide Agent API v2. Upgrade Personal Planner and the CLI together.",
           5,
           {
             server: origin,
@@ -324,37 +324,36 @@ try {
       result = await send("/describe");
     } else if (command === "changes" && !extra.length) {
       const root = "/changes";
-      if (operation === "load" && argument) {
-        const source = readChangeJson(argument, "The chosen change input");
-        const prepared = source?.format === "personal-planner.changes";
-        const file = prepared
-          ? source
-          : await send(root + "/prepare", {
-              intent: source,
+      if (operation === "load") {
+        if (
+          values.file ? argument || values.context || values.replace : !argument
+        )
+          usage(
+            "Use planner changes load <intent.json|-> or retry with --file PATH.",
+          );
+        const payload = values.file
+          ? readChangeJson(values.file, "The saved load request")
+          : {
+              id: randomUUID(),
+              name: argument === "-" ? "stdin.json" : basename(argument),
+              intent: readChangeJson(argument, "The change intent"),
               context: readChangeContext(values.context),
-            });
-        const replace = values.replace ?? false;
+              replace: values.replace ?? false,
+            };
         try {
-          result = await send(root + "/load", {
-            name: argument === "-" ? "stdin.json" : basename(argument),
-            file,
-            replace,
-          });
+          result = await send(root + "/load", payload);
         } catch (error) {
           if (error.code !== "NETWORK") throw error;
-          const retryFile =
-            prepared && argument !== "-"
-              ? argument
-              : saveRetryFile(randomUUID(), file);
+          const retryFile = values.file ?? saveRetryFile(randomUUID(), payload);
           throw new CliError(
             "NETWORK",
             "The review might already be staged. Check with planner changes show " +
-              file.id +
-              ", or retry loading " +
-              retryFile +
-              (replace ? " with --replace." : "."),
+              payload?.id +
+              ", or retry with planner changes load --file " +
+              JSON.stringify(retryFile) +
+              ".",
             5,
-            { id: file.id, retryFile, replace },
+            { id: payload?.id, retryFile },
           );
         }
       } else if (["show", "preview", "apply", "discard"].includes(operation)) {

@@ -376,7 +376,7 @@ test("T24 — affected object conflict keeps the staged draft", () => {
   db.close();
 });
 
-test("Release — older field base, effective group counts and independent source revisions", () => {
+test("Release — independent edits, effective group counts and source revisions", () => {
   const { db, create, send } = scenario();
   const item = create("计划");
   const source = create("只属另一组的依据");
@@ -385,12 +385,6 @@ test("Release — older field base, effective group counts and independent sourc
   const group = randomUUID(),
     ignored = randomUUID(),
     empty = randomUUID();
-  send({
-    kind: "update",
-    id: item,
-    fields: { notes: "更新了备注" },
-    base: { notes: "" },
-  });
   const file = {
     format: "personal-planner.changes",
     version: 1,
@@ -437,24 +431,13 @@ test("Release — older field base, effective group counts and independent sourc
       },
     ],
   };
-  assert.throws(
-    () =>
-      loadChangeSet(db, {
-        name: "structural.json",
-        file: {
-          ...file,
-          groups: [
-            {
-              id: group,
-              title: "归属",
-              actions: [{ kind: "move", id: item, parentId: source }],
-            },
-          ],
-        },
-      }),
-    failsWith("REVISION_CHANGED"),
-  );
   loadChangeSet(db, { name: "field.json", file });
+  send({
+    kind: "update",
+    id: item,
+    fields: { notes: "更新了备注" },
+    base: { notes: "" },
+  });
   send({
     kind: "update",
     id: source,

@@ -52,10 +52,14 @@ export function activeChangeSet(db: DatabaseSync): ChangeSet | null {
     .get();
   return row ? JSON.parse(String(row.data)) : null;
 }
-export function getChangeSet(db: DatabaseSync, id: string): ChangeSet {
+export function findChangeSet(db: DatabaseSync, id: string): ChangeSet | null {
   const row = db.prepare("SELECT data FROM change_sets WHERE id=?").get(id);
-  if (!row) throw new PlannerError(404, "NOT_FOUND", "找不到这份变更文件。");
-  return JSON.parse(String(row.data));
+  return row ? JSON.parse(String(row.data)) : null;
+}
+export function getChangeSet(db: DatabaseSync, id: string): ChangeSet {
+  const set = findChangeSet(db, id);
+  if (!set) throw new PlannerError(404, "NOT_FOUND", "找不到这份变更文件。");
+  return set;
 }
 
 function requireOpen(db: DatabaseSync, id: string) {
@@ -180,7 +184,11 @@ function riskyGroups(file: ChangeFile, before: ChangeSet["before"]) {
   );
 }
 
-export function loadChangeSet(db: DatabaseSync, input: unknown) {
+export function loadChangeSet(
+  db: DatabaseSync,
+  input: unknown,
+  loadHash?: string,
+) {
   const parsed = changeLoadSchema.safeParse(input);
   if (!parsed.success)
     reject(
@@ -188,41 +196,19 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
       "文件格式或命令无效。 " + (parsed.error.issues[0]?.path.join(".") ?? ""),
     );
   const { name, file, replace } = parsed.data;
-  const existing = db
-    .prepare("SELECT data FROM change_sets WHERE id=?")
-    .get(file.id);
+  const existing = findChangeSet(db, file.id);
   if (existing) {
-    const set = JSON.parse(String(existing.data)) as ChangeSet;
-    if (!equal(set.file, file))
+    if (!equal(existing.file, file))
       conflict("COMMAND_ID_REUSED", "相同文件 ID 已用于不同内容。");
-    return set;
+    return existing;
   }
   const now = head(db);
   if (file.epoch !== now.epoch)
     conflict("WORKSPACE_RESET", "文件属于另一个工作区版本。");
-  if (
-    file.baseRevision > now.revision ||
-    (file.baseRevision !== now.revision &&
-      file.groups.some((group) =>
-        group.actions.some(
-          (action) =>
-            (action.kind !== "update" && action.kind !== "recordUpdate") ||
-            Object.keys(action.fields).some((key) => !(key in action.base)) ||
-            (action.kind === "update" &&
-              ("plannedDate" in action.fields ||
-                "followupDate" in action.fields) &&
-              (getItem(db, action.id)?.seriesId != null ||
-                "followupDate" in action.fields)),
-        ),
-      ))
-  )
-    conflict(
-      "REVISION_CHANGED",
-      "文件缺少能重新校验结构的依据，请读取最新工作区后生成。",
-      {
-        revision: now.revision,
-      },
-    );
+  if (file.baseRevision !== now.revision)
+    conflict("REVISION_CHANGED", "工作区已变动，请重新读取后再送审。", {
+      revision: now.revision,
+    });
   const open = activeChangeSet(db);
   if (open && !replace)
     conflict("CHANGE_ALREADY_OPEN", "已有一份待审阅文件，可先处理或显式替换。");
@@ -236,6 +222,7 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
     .map((group) => group.id);
   const set: ChangeSet = {
     name,
+    loadHash,
     file,
     before,
     loadedAt: new Date().toISOString(),
@@ -250,7 +237,7 @@ export function loadChangeSet(db: DatabaseSync, input: unknown) {
   return set;
 }
 
-export function inspectChangeFile(db: DatabaseSync, file: ChangeFile) {
+function inspectChangeFile(db: DatabaseSync, file: ChangeFile) {
   const now = head(db);
   if (file.groups.reduce((sum, group) => sum + group.actions.length, 0) > 100)
     reject("INVALID_CHANGE_FILE", "一份文件最多有 100 个操作。");
@@ -461,7 +448,7 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
 }
 
 export function changeView(db: DatabaseSync, set: ChangeSet) {
-  const { before, ...visible } = set;
+  const { before, loadHash: _loadHash, ...visible } = set;
   const risky = riskyGroups(set.file, before);
   const groups = set.file.groups.map((group) => {
     const members = group.actions.map((action, index) => {
