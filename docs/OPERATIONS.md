@@ -1,23 +1,26 @@
 # 部署与数据维护
 
-在宿主 Mac 安装 Node.js 24 或更新版本，并在项目目录运行 `npm ci`。
+从 [首次安装](../README.md#在-mac-上开始使用) 完成生产构建。
+
+## 默认本机实例
+
+首次运行时，如果默认位置没有 `production.yaml`，服务仅监听 `127.0.0.1:5173`。工作区位于 `~/Library/Application Support/Personal Planner/Production/`，快照位于同一上级目录的 `Production Backups/`。已有 YAML 决定服务设置。显式指定的配置不可读时，服务报告错误并退出。
 
 ## 通过 Tailscale 运行
 
 1. 用 [生产配置示例](../config/production.example.yaml) 创建 `~/Library/Application Support/Personal Planner/Production/production.yaml`，并设为仅部署用户可读写。已有配置可以继续使用。配置可以保存在其他绝对路径，并通过命令参数指定。
 2. 用 `tailscale ip -4` 确认宿主机 IPv4，用 `tailscale status` 确认客户端地址。填写 `server.bind`、专用 `server.port` 和精确的 `server.allowedIps`。使用 MagicDNS 时，在 `server.hostnames` 加入浏览器实际使用的域名。 [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)
 3. 将 `storage.dataDir`、`storage.backupDir` 和可选的 `storage.syncDir` 指向互相独立的绝对目录。实时数据库、配置和本地备份都保存在仓库外。数据目录使用本地磁盘。
-4. 在新的发布目录完成构建，启动前确认所选端口和数据目录。可用 `npm run doctor` 检查监听、SQLite、备份和 TLS。
+4. 用 `npm run doctor` 检查监听、SQLite、备份和 TLS，然后运行 `npm start`。自定义配置时，将同一绝对路径传给两个命令。
 
 把真实部署配置、设备地址和域名、证书与私钥、数据库、备份、导出文件和访问日志保存在仓库外。仓库中的配置示例使用占位值，界面截图使用演示或隔离测试数据。
 
 ```sh
-npm run build
-npm run doctor
-npm start
+npm run doctor -- /absolute/path/to/production.yaml
+npm start -- /absolute/path/to/production.yaml
 ```
 
-自定义配置时可运行 `npm start -- /absolute/path/to/production.yaml`。从白名单设备打开 `http://TAILSCALE_IP:PORT/`。Tailnet Grants 应由所有者授权，只开放所需设备和端口。已经存在的宽泛 Grants 也要计入有效访问范围。生产网络监听仅绑定配置的 Tailscale IPv4，并检查 TCP 对端、Host 和写请求 Origin。使用直接连接，保持 Funnel 关闭。 [Tailscale Grants](https://tailscale.com/docs/features/access-control/grants/grants-explained)
+从白名单设备打开 `http://TAILSCALE_IP:PORT/`。Tailnet Grants 由所有者授权，只开放所需设备和端口。已有宽泛 Grants 也计入有效访问范围。服务绑定所配置的 Tailscale IPv4，校验 TCP 对端、Host 和写请求 Origin。使用直接连接，保持 Funnel 关闭。 [Tailscale Grants](https://tailscale.com/docs/features/access-control/grants/grants-explained)
 
 在生产 YAML 启用 `server.loopback: true` 后，宿主机可通过 `http://127.0.0.1:PORT/` 或 `http://localhost:PORT/` 打开同一生产工作区。回环入口始终使用本机 HTTP，仍验证 Host 和写请求 Origin。若宿主机也要访问原 Tailscale 地址，将宿主机的 Tailscale IPv4 精确加入 `server.allowedIps`。
 
@@ -25,7 +28,7 @@ npm start
 
 HTTP Tailnet 使用 IndexedDB 保留确认前的修改。页面打开后，断网时仍可记录和修改加载过的事项。重连会核对修订版本并同步。浏览器清理或私密模式可能移除本机草稿。
 
-CLI 与网页共用生产地址和白名单。连接方式、变更审阅与撤销见 [Personal Agent 接入](AGENT_GUIDE.md)。
+CLI 使用相同的生产地址。 [Personal Agent 接入](AGENT_GUIDE.md)
 
 启用 HTTPS 时，在 Tailscale 配置 MagicDNS 和 HTTPS Certificates，再填写 YAML 的 `server.tls.certFile`、`server.tls.keyFile` 及对应 Host。Tailscale 证书的机器域名会出现在公开的 Certificate Transparency 日志中。由部署所有者确认后再签发。浏览器使用 `https://MAGICDNS_NAME:PORT/`，证书由 Node 直接提供。HTTPS 下可安装网页外壳。在外壳已缓存的情况下，冷启动离线可捕获草稿，已同步的业务记录仍由服务器提供。 [Tailscale HTTPS 证书](https://tailscale.com/docs/how-to/set-up-https-certificates)
 
@@ -98,21 +101,15 @@ npm start
 
 ### 发布与回滚
 
-先保留当前发布目录和对应 Node 版本。停止当前实例前运行一次备份，记录快照路径。在独立目录检出目标版本，运行 `npm ci`、`npm test`、`npm run build`。用同一份已确认的 YAML 完成切换。应用会在现有库执行 schema 升级前再创建快照。
-
-1.0.0-rc.1 到 1.1.0 增加记录、记录关联与变更审阅表，保留既有任务、历史、顺序和重复数据。原有待整理事项仍显示在随想记。升级前让已打开的页面完成同步。升级后刷新原地址即可沿用该地址已有的本机草稿。生产发布复用当前 Tailnet 配置和端口。
-
-1.1.0 到 1.2.0-rc.1 沿用 SQLite schema 3。新版审阅草稿可包含记录关联编辑与人工冲突确认。回滚至 1.1.0 时使用切换前的快照，使旧版读取旧草稿。
+1. 让已打开的页面完成同步，创建备份并记录快照路径。保留可运行的旧代码、构建和 Node 版本。
+2. 用隔离数据验证目标版本的安装、测试及生产构建。需要升级 schema 时，服务会在迁移前再生成快照。
+3. 切换后使用同一份 YAML 启动服务，检查原本机和 Tailnet 地址、工作区及版本。浏览器刷新原地址可继续使用同一来源下的本机草稿。
 
 需要回滚时，停止新实例，先备份新版本已产生的数据。用新版本工具恢复切换前的快照，并保留快照原来的 schema，再启动原发布目录的应用。可留存新版本的 JSON 导出或快照，供后续核对升级后新增的数据。
 
 ```sh
 npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 ```
-
-### 默认本机实例
-
-首次运行生产构建时，如果默认位置没有 `production.yaml`，服务监听 `127.0.0.1:5173`，只接受本机连接。工作区数据位于 `~/Library/Application Support/Personal Planner/Production/`，快照位于同一上级目录的 `Production Backups/`。运行 `npm run doctor` 检查路径和端口。现有配置文件继续决定服务设置。显式指定的配置不可读时，服务退出并报告错误。
 
 ### 排查
 

@@ -1,21 +1,18 @@
 # Personal Agent 接入
 
-网页和已获同一工作区访问权限的 Shell Agent 可编辑同一份数据。Agent 的命令和字段由 `planner --help`、子命令帮助与 `planner describe --json` 提供。
+使用能打开同一工作区的设备运行 `planner`。命令以 `planner --help` 和子命令帮助为准，字段可用 `planner describe --json` 查询。
 
-## 从另一台设备连接
+## 开始使用
 
-在能打开工作区的设备安装 Node.js 24 或更新版本。下载对应 [GitHub Release](https://github.com/jn12-29/personal-planner/releases) 的 `planner-cli.tgz`。私有仓库需要登录并具备权限。
+先安装 CLI，再设置浏览器访问这个工作区所用的地址。 [安装步骤](../README.md#连接-shell-agent)
 
 ```sh
-npm install -g ./planner-cli.tgz
-planner --version
-planner config set server http://TAILSCALE_IP:PORT
 planner doctor
 planner --help
 planner memory > memory.md
 ```
 
-`--server` 或 `PLANNER_SERVER` 可指定临时连接地址。`doctor` 显示工作区模式和版本。CLI 使用网页的 TCP 来源白名单，可直接使用相同地址。`memory.md` 是生成时的快照，每次处理前重新生成。
+`--server` 或 `PLANNER_SERVER` 可临时指定地址。每次处理前重新生成 `memory.md`，再按 ID 查询相关内容。
 
 ## 查找与直接操作
 
@@ -58,7 +55,7 @@ planner changes apply FILE_UUID --file selection.json --json
 
 ## 周回顾
 
-`planner review --help` 提供可复用的命令序列。给出实际时间区间与主线，读取原始记录和已完成事项。用变更文件中的 `recordCreate` 保存整理后的 Markdown，附 `reviewPeriod`、`links` 与带修订的 `refs`。网页相关记录和搜索均可打开结果，详情可复制正文和定位来源。
+`planner review --help` 提供从查询到保存的命令序列。指定日期区间与主线，读取原始记录和实际结束事项。用 `recordCreate` 保存回顾 Markdown，附 `reviewPeriod`、`links` 与带修订的 `refs`。网页可检索回顾、复制正文和定位来源。
 
 ## 宿主机 Unix socket
 

@@ -8,7 +8,7 @@ Personal Planner is a self-hosted, single-user workspace for tasks, notes and sc
 
 ## 在 Mac 上开始使用
 
-安装 Node.js 24 或更新版本。从 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases) 下载所选版本的源码并解压。在源码根目录运行以下命令。
+安装 Node.js 24 或更新版本。检出仓库，或下载并解压 Release 源码，在源码根目录运行以下命令。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)
 
 ```sh
 npm ci
@@ -22,7 +22,7 @@ npm start
 
 ## 连接 Shell Agent
 
-从对应 [GitHub Release](https://github.com/jn12-29/personal-planner/releases) 下载 `planner-cli.tgz`。在能打开工作区的设备安装。
+在能打开工作区的设备上下载并安装对应版本的 `planner-cli.tgz`。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)
 
 ```sh
 npm install -g ./planner-cli.tgz
@@ -31,6 +31,6 @@ planner doctor
 planner --help
 ```
 
-其他设备用实际可访问的私有网络地址。Agent 可以读取 `planner memory`、生成变更文件，经 `planner changes load PATH` 载入。网页可修改日期、归属和记录关联，应用前查看时间线，应用后可整体撤销。 [Agent 接入指南](docs/AGENT_GUIDE.md)
+从其他设备连接时，填写你在浏览器中使用的工作区地址。Agent 可读取工作区、交付变更文件，由你在网页修改建议、预览时间线并应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 
-[参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [版本变更](CHANGELOG.md) · [MIT](LICENSE)
+[产品规格](design/PRODUCT_SPEC.md) · [参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [MIT](LICENSE)
