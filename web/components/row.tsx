@@ -29,10 +29,11 @@ import {
   type DateField,
   type Item,
 } from "../../shared/model.ts";
-import { dateLabel } from "../selectors.ts";
+import { dateLabel, dateSymbols } from "../selectors.ts";
 import { TextField } from "./field.tsx";
 
 export type Order = "tree" | "attention";
+export type RowContext = "list" | "tree" | "history" | "schedule" | "agenda";
 export interface RowActions {
   open: (item: Item) => void;
   focus: (id: string) => void;
@@ -65,27 +66,37 @@ export function DateBadge({
   field,
   today,
   drag,
+  compact = false,
   actions,
 }: {
   item: Item;
   field: DateField;
   today: string;
   drag?: boolean;
+  compact?: boolean;
   actions: RowActions;
 }) {
   if (!item[field]) return null;
   const Icon = dateIcons[field];
+  const description = dateLabel(field, item[field], today);
   return (
     <button
       type="button"
-      className={"date-badge " + (field === "dueDate" ? "due" : "")}
+      className={
+        "date-badge" +
+        (field === "dueDate" ? " due" : "") +
+        (compact && field === "followupDate" ? " followup" : "")
+      }
       data-drag-date={drag ? item.id : undefined}
       data-drag-fields={drag ? field : undefined}
       onClick={() => actions.editDate(item, field)}
-      title={labels.date[field]}
+      title={compact ? description : labels.date[field]}
+      aria-label={
+        compact ? labels.date[field] + " · " + description : undefined
+      }
     >
-      <Icon />
-      {dateLabel(field, item[field], today)}
+      {compact ? <span aria-hidden>{dateSymbols[field]}</span> : <Icon />}
+      {compact ? labels.date[field] : description}
     </button>
   );
 }
@@ -116,7 +127,7 @@ export function Row({
   path?: string;
   children?: Item[];
   progress?: ChildCount;
-  context?: "list" | "tree" | "history" | "schedule";
+  context?: RowContext;
   expand?: () => void;
   expanded?: boolean;
   depth?: number;
@@ -135,6 +146,7 @@ export function Row({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const ended = !active(item);
+  const waiting = item.lifecycle === "waiting";
   const count = Math.max(children?.length ?? 0, progress?.total ?? 0);
   const finished = Math.max(
     children?.filter((child) => !active(child)).length ?? 0,
@@ -142,12 +154,11 @@ export function Row({
   );
   const hasChildren = count > 0;
   const axis: Order = context === "tree" ? "tree" : "attention";
-  const onActivate = () =>
-    selecting
-      ? actions.select(item)
-      : ended
-        ? actions.finish(item, "restore")
-        : actions.finish(item, "complete");
+  function onActivate(modifiers?: { shiftKey: boolean }) {
+    if (selecting) actions.select(item, modifiers);
+    else if (waiting) actions.open(item);
+    else actions.finish(item, ended ? "restore" : "complete");
+  }
   useEffect(() => {
     if (!menuOpen) return;
     const outside = (event: PointerEvent) => {
@@ -178,10 +189,22 @@ export function Row({
     (ended
       ? []
       : (["plannedDate", "dueDate", "followupDate"] as const).filter(
-          (field) => field !== "followupDate" || item.lifecycle === "waiting",
+          (field) => field !== "followupDate" || waiting,
         ));
   const moveAllowed =
     orderable && !ended && (context === "tree" || context === "list");
+  const agenda = context === "agenda";
+  const dateBadges = dates.map((field) => (
+    <DateBadge
+      key={field}
+      item={item}
+      field={field}
+      today={today}
+      drag={context === "schedule" || agenda}
+      compact={agenda}
+      actions={actions}
+    />
+  ));
 
   return (
     <div
@@ -192,6 +215,7 @@ export function Row({
       tabIndex={0}
       className={[
         "row",
+        agenda && "agenda-row",
         current && "row-current",
         selected && "row-selected",
         "depth-" + Math.min(depth, 4),
@@ -236,25 +260,28 @@ export function Row({
           <span className="tree-toggle placeholder" />
         ))}
       <button
-        className={
-          "icon-button item-check " +
-          (item.lifecycle === "waiting" ? "checked-waiting" : "")
-        }
+        className="icon-button item-check"
         type="button"
         aria-label={
-          (selecting ? "选择 " : ended ? "恢复 " : "完成 ") + item.title
+          (selecting
+            ? "选择 "
+            : waiting
+              ? "查看等待事项 "
+              : ended
+                ? "恢复 "
+                : "完成 ") + item.title
         }
         aria-pressed={selecting ? !!selected : undefined}
-        onClick={(event) =>
-          selecting ? actions.select(item, event) : onActivate()
-        }
+        onClick={onActivate}
       >
-        {ended && !selecting ? (
+        {selecting ? (
+          <span className="check-ring square">{selected && <Check />}</span>
+        ) : waiting ? (
+          <Clock3 />
+        ) : ended ? (
           <Undo2 />
         ) : (
-          <span className={selecting ? "check-ring square" : "check-ring"}>
-            {selected && selecting && <Check />}
-          </span>
+          <span className="check-ring" />
         )}
       </button>
       <div
@@ -324,12 +351,7 @@ export function Row({
               {path}
             </button>
           )}
-          {item.lifecycle === "waiting" && (
-            <span className="meta-icon">
-              <Clock3 />
-              等待
-            </span>
-          )}
+          {waiting && <span className="meta-icon">等待</span>}
           {ended && (
             <span>
               {item.deletedAt
@@ -342,19 +364,11 @@ export function Row({
           {context === "tree" && item.attention !== "none" && (
             <span>{labels.attention[item.attention]}</span>
           )}
-          {dates.map((field) => (
-            <DateBadge
-              key={field}
-              item={item}
-              field={field}
-              today={today}
-              drag={context === "schedule"}
-              actions={actions}
-            />
-          ))}
+          {!agenda && dateBadges}
           {syncing && <span className="pending-label">待同步</span>}
         </div>
       </div>
+      {agenda && <div className="agenda-date-types">{dateBadges}</div>}
       <div className="row-actions">
         {moveAllowed && (
           <span
@@ -413,13 +427,11 @@ export function Row({
                 </details>
                 {menuItem("移动到…", () => actions.parent([item]))}
                 {menuItem("调整日期…", () => actions.editDate(item))}
-                {menuItem(
-                  item.lifecycle === "waiting" ? "解除等待" : "设为等待",
-                  () =>
-                    actions.execute({
-                      kind: item.lifecycle === "waiting" ? "resume" : "wait",
-                      id: item.id,
-                    }),
+                {menuItem(waiting ? "解除等待" : "设为等待", () =>
+                  actions.execute({
+                    kind: waiting ? "resume" : "wait",
+                    id: item.id,
+                  }),
                 )}
                 {moveAllowed && (
                   <div className="order-controls">

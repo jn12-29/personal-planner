@@ -729,9 +729,6 @@ kbd {
   width: 14px;
   height: 14px;
 }
-.checked-waiting .check-ring {
-  border-style: dashed;
-}
 .count-pill {
   white-space: nowrap;
   padding: 3px 5px;
@@ -1593,6 +1590,94 @@ kbd {
   color: var(--muted);
   font-size: 13px;
 }
+.agenda-days {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.agenda-days:empty {
+  display: none;
+}
+.agenda-day {
+  display: grid;
+  grid-template-columns: 106px minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.agenda-date {
+  display: grid;
+  align-content: start;
+  padding: 12px 14px;
+  border-inline-end: 1px solid var(--border);
+  border-radius: 11px 0 0 11px;
+  background: var(--secondary);
+}
+.agenda-date time {
+  display: grid;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.agenda-date strong {
+  font-size: 16px;
+  font-weight: 650;
+}
+.agenda-date small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.agenda-today .agenda-date {
+  color: var(--accent);
+  background: var(--tint);
+}
+.agenda-day > .rows,
+.agenda-day .agenda-row:last-child {
+  border: 0;
+}
+.agenda-row {
+  padding: 7px 10px;
+}
+.agenda-row .row-title {
+  font-weight: 600;
+}
+.agenda-row .row-meta:empty {
+  display: none;
+}
+.agenda-date-types {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  max-width: 42%;
+}
+.agenda-date-types .date-badge {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.agenda-date-types .followup {
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .agenda-day {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agenda-date {
+    padding: 8px 12px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 11px 11px 0 0;
+  }
+  .agenda-date time {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+  .agenda-row {
+    padding-inline: 4px;
+  }
+}
 .record-list {
   min-width: 0;
 }
@@ -1720,6 +1805,16 @@ kbd {
   color: var(--muted);
   font-size: 13px;
 }
+.timeline-layout-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  white-space: nowrap;
+}
+.timeline-layout-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
 .timeline-focus {
   display: flex;
   align-items: center;
@@ -1735,34 +1830,53 @@ kbd {
   color: var(--accent);
 }
 .timeline-scroll {
+  --timeline-mainline-width: 128px;
+  --timeline-day-width: 132px;
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
-  max-width: 100%;
+  width: min(
+    100%,
+    calc(
+      var(--timeline-mainline-width) + var(--timeline-day-width) *
+        var(--timeline-days) + 2px
+    )
+  );
 }
 .timeline-grid {
-  border-collapse: collapse;
-  min-width: 710px;
-  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  /* Size the table from its columns, without redistributing space. */
+  width: 0;
   table-layout: fixed;
-}
-.timeline-grid.month-scale {
-  min-width: 3180px;
 }
 .timeline-grid thead {
   background: var(--secondary);
+}
+.timeline-grid thead th {
+  width: var(--timeline-day-width);
+  padding: 10px;
 }
 .timeline-grid th,
 .timeline-grid td {
   border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--border);
-  padding: 7px;
   vertical-align: top;
   text-align: left;
 }
+.timeline-grid tbody th,
+.timeline-grid td {
+  padding: 7px;
+}
+.timeline-grid tr > :last-child {
+  border-right: 0;
+}
+.timeline-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
 .timeline-grid th:first-child {
-  width: 130px;
+  width: var(--timeline-mainline-width);
   position: sticky;
   left: 0;
   z-index: 1;
@@ -1773,15 +1887,27 @@ kbd {
   width: 100%;
   text-align: left;
   min-height: 28px;
+  font-weight: 600;
+}
+.timeline-grid thead time {
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 .timeline-grid thead small {
   display: block;
+  margin-top: 2px;
   color: var(--muted);
+  font-size: 12px;
   font-weight: normal;
+  white-space: nowrap;
 }
 .timeline-grid .today {
   background: var(--tint);
   border-left: 2px solid var(--accent);
+}
+.timeline-grid thead .today time {
+  color: var(--accent);
 }
 .timeline-grid .future {
   background: var(--background);
@@ -1806,6 +1932,9 @@ kbd {
   flex-wrap: wrap;
   column-gap: 4px;
   font-size: 11px;
+}
+.timeline-grid .timeline-symbols > span {
+  white-space: nowrap;
 }
 .timeline-label {
   font-size: 13px;
@@ -1869,6 +1998,15 @@ kbd {
 }
 .timeline-list .timeline-marker {
   min-height: 44px;
+}
+@media (max-width: 640px) {
+  .timeline-scroll {
+    --timeline-mainline-width: 90px;
+    --timeline-day-width: 116px;
+  }
+  .timeline-grid .timeline-marker {
+    min-height: 44px;
+  }
 }
 
 .change-intro {

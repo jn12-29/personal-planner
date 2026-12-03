@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowDown,
   ArrowDownUp,
   ChevronLeft,
   ChevronRight,
@@ -49,8 +48,13 @@ import {
   Section,
   Segmented,
 } from "./components/primitives.tsx";
-import { Rows } from "./components/row.tsx";
-import { attentionRows, eventsFor, reminders } from "./selectors.ts";
+import { Rows, type RowContext } from "./components/row.tsx";
+import {
+  attentionRows,
+  eventsFor,
+  reminders,
+  type DateEvent,
+} from "./selectors.ts";
 import { useResource } from "./resource.ts";
 import {
   InboxRecords,
@@ -62,7 +66,7 @@ import { BranchFilter } from "./components/branch-filter.tsx";
 
 export interface RowOptions {
   path?: string;
-  context?: "list" | "tree" | "history" | "schedule";
+  context?: RowContext;
   eventFields?: DateField[];
   dropDate?: string;
   orderable?: boolean;
@@ -480,18 +484,51 @@ function firstCell(day: string) {
   return addDays(start, -((new Date(start).getUTCDay() + 6) % 7));
 }
 
+function ScheduleDay({
+  date,
+  today,
+  children,
+}: {
+  date: string;
+  today: string;
+  children: ReactNode;
+}) {
+  const current = date === today;
+  return (
+    <section
+      className={current ? "agenda-day agenda-today" : "agenda-day"}
+      aria-label={current ? "今天" : prettyDate(date)}
+      data-drop-date={date}
+    >
+      <h2 className="agenda-date">
+        <time dateTime={date}>
+          <strong>{prettyDate(date, { year: undefined })}</strong>
+          <small>
+            {current ? "今天" : date.slice(0, 4)} ·{" "}
+            {prettyDate(date, {
+              year: undefined,
+              month: undefined,
+              day: undefined,
+              weekday: "short",
+            })}
+          </small>
+        </time>
+      </h2>
+      <Rows>{children}</Rows>
+    </section>
+  );
+}
+
 export function Schedule({
   items,
   today,
   row,
-  mobile,
   timelineOpen,
   timelineEdit,
 }: {
   items: ReadonlyMap<string, Item>;
   today: string;
   row: RenderRow;
-  mobile: boolean;
   timelineOpen: (item: Item) => void;
   timelineEdit: (item: Item, field: DateField) => void;
 }) {
@@ -505,7 +542,10 @@ export function Schedule({
       return "timeline";
     }
   });
-  const [scale, setScale] = useState<7 | 30>(7);
+  const [scale, setScale] = useState<"7" | "30" | "all">("7");
+  const [compactByScale, setCompactByScale] = useState<
+    Partial<Record<typeof scale, boolean>>
+  >({});
   useEffect(() => {
     try {
       localStorage.setItem("planner-schedule-mode", mode);
@@ -520,7 +560,6 @@ export function Schedule({
     previousToday.current = today;
     select((current) => (current === previous ? today : current));
   }, [today]);
-  const [far, setFar] = useState(14);
   const dates = useMemo(() => eventsFor(items), [items]);
   const byDate = (date: string) => Array.from(dates.get(date)?.values() ?? []);
   const month = selected.slice(0, 7);
@@ -528,14 +567,18 @@ export function Schedule({
     mode === "month"
       ? [...dates].filter(([date]) => date.startsWith(month))
       : [];
-  const render = (event: ReturnType<typeof byDate>[number]) =>
+  const renderEvent = (event: DateEvent, context: "schedule" | "agenda") =>
     row(event.item, {
-      context: "schedule",
+      context,
       eventFields: event.fields,
       dropDate: event.date,
     });
+  const render = (event: DateEvent) => renderEvent(event, "schedule");
+  const inListRange = (date: string) => date >= selected;
+  const isTodayFollowup = ({ date, fields }: DateEvent) =>
+    date === today && fields.length === 1 && fields[0] === "followupDate";
   const past = Array.from(dates)
-    .filter(([date]) => date < today)
+    .filter(([date]) => date < today && !inListRange(date))
     .flatMap(([, events]) => [...events.values()]);
   const groups = [
     ["逾期截止", past.filter((event) => event.fields.includes("dueDate"))],
@@ -555,16 +598,18 @@ export function Schedule({
             !event.fields.includes("dueDate") &&
             event.fields.includes("followupDate"),
         ),
-        ...byDate(today).filter(
-          (event) =>
-            event.fields.length === 1 && event.fields[0] === "followupDate",
-        ),
+        ...byDate(today).filter(isTodayFollowup),
       ],
     ],
   ] as const;
-  const visible = [...dates].filter(
-    ([date]) => date >= selected && date <= addDays(selected, far - 1),
-  );
+  const visible = [...dates].flatMap(([date, events]) => {
+    if (!inListRange(date)) return [];
+    const entries = [...events.values()].filter(
+      (event) => !isTodayFollowup(event),
+    );
+    return entries.length ? [[date, entries] as const] : [];
+  });
+  const step = mode === "timeline" ? (scale === "30" ? 30 : 7) : 1;
   return (
     <>
       <div className="view-tools">
@@ -584,55 +629,61 @@ export function Schedule({
             options={[
               ["7", "7 日"],
               ["30", "30 日"],
+              ["all", "全部"],
             ]}
-            active={String(scale) as "7" | "30"}
-            change={(value) => setScale(value === "7" ? 7 : 30)}
+            active={scale}
+            change={setScale}
           />
         )}
-        <div className="date-nav">
-          <button
-            className="icon-button"
-            aria-label="上一段日期"
-            onClick={() =>
-              select(
-                mode === "month"
-                  ? addMonths(selected, -1)
-                  : addDays(selected, mode === "timeline" ? -scale : -1),
-              )
-            }
-          >
-            <ChevronLeft />
-          </button>
-          <span>
-            {mode === "month"
-              ? prettyDate(selected, { day: undefined })
-              : prettyDate(selected)}
-          </span>
-          <button
-            className="icon-button"
-            aria-label="下一段日期"
-            onClick={() =>
-              select(
-                mode === "month"
-                  ? addMonths(selected, 1)
-                  : addDays(selected, mode === "timeline" ? scale : 1),
-              )
-            }
-          >
-            <ChevronRight />
-          </button>
-          <button className="button quiet" onClick={() => select(today)}>
-            今天
-          </button>
-        </div>
+        {(mode !== "timeline" || scale !== "all") && (
+          <div className="date-nav">
+            <button
+              className="icon-button"
+              aria-label="上一段日期"
+              onClick={() =>
+                select(
+                  mode === "month"
+                    ? addMonths(selected, -1)
+                    : addDays(selected, -step),
+                )
+              }
+            >
+              <ChevronLeft />
+            </button>
+            <span>
+              {mode === "month"
+                ? prettyDate(selected, { day: undefined })
+                : prettyDate(selected)}
+            </span>
+            <button
+              className="icon-button"
+              aria-label="下一段日期"
+              onClick={() =>
+                select(
+                  mode === "month"
+                    ? addMonths(selected, 1)
+                    : addDays(selected, step),
+                )
+              }
+            >
+              <ChevronRight />
+            </button>
+            <button className="button quiet" onClick={() => select(today)}>
+              今天
+            </button>
+          </div>
+        )}
       </div>
       {mode === "timeline" ? (
         <Timeline
           items={items}
           today={today}
           start={selected}
-          span={scale}
-          mobile={mobile}
+          span={scale === "all" ? scale : Number(scale)}
+          compactPreference={compactByScale[scale]}
+          onCompactChange={(compact) =>
+            setCompactByScale((current) => ({ ...current, [scale]: compact }))
+          }
           open={timelineOpen}
           edit={timelineEdit}
         />
@@ -747,33 +798,15 @@ export function Schedule({
                 </Section>
               ),
           )}
-          {visible.map(([date, events]) => {
-            const filtered = [...events.values()].filter(
-              (event) =>
-                date !== today ||
-                event.fields.some((field) => field !== "followupDate"),
-            );
-            return (
-              filtered.length > 0 && (
-                <Section
-                  key={date}
-                  title={date === today ? "今天" : prettyDate(date)}
-                  count={filtered.length}
-                  dropDate={date}
-                >
-                  <Rows>{filtered.map(render)}</Rows>
-                </Section>
-              )
-            );
-          })}
+          <div className="agenda-days">
+            {visible.map(([date, events]) => (
+              <ScheduleDay key={date} date={date} today={today}>
+                {events.map((event) => renderEvent(event, "agenda"))}
+              </ScheduleDay>
+            ))}
+          </div>
           {!visible.length && !groups.some(([, events]) => events.length) && (
             <Empty>暂无已安排日期的事项。</Empty>
-          )}
-          {[...dates.keys()].some((date) => date >= addDays(selected, far)) && (
-            <button className="button quiet" onClick={() => setFar(far + 14)}>
-              <ArrowDown />
-              查看更远日程
-            </button>
           )}
         </>
       )}

@@ -12,7 +12,13 @@ import {
 import AxeBuilder from "@axe-core/playwright";
 import { serve } from "../server/http.js";
 import { openDatabase } from "../server/db.ts";
-import { agentRequest, freePort, scenario, temporary } from "./helpers.ts";
+import {
+  agentRequest,
+  freePort,
+  performanceBudgetMs,
+  scenario,
+  temporary,
+} from "./helpers.ts";
 import { seed } from "./fixture.ts";
 import { addDays, addMonths, todayIn } from "../shared/dates.ts";
 
@@ -451,6 +457,59 @@ test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", a
   await expect(page.getByText("这段时间没有已结束事项。")).toBeVisible();
 });
 
+test("A10 — editing a waiting item keeps it waiting until explicit completion", async ({
+  page,
+  host,
+}) => {
+  const fixture = scenario(openDatabase(join(host.dataDir, "planner.sqlite")));
+  fixture.send({ kind: "settings", timezone: "Asia/Shanghai" });
+  const id = fixture.create("等待对方回复", { attention: "now" });
+  fixture.send({ kind: "wait", id });
+  fixture.db.close();
+  const item = () =>
+    page.request
+      .get(host.origin + "/api/items/" + id)
+      .then(async (response) => {
+        const data = await response.json();
+        return data.item;
+      });
+
+  await page.goto(host.origin + "/?view=tree");
+  const waitingRow = page.locator(`[data-row="${id}"]`);
+  const inspector = page.getByRole("complementary", { name: "事项详情" });
+  await waitingRow.locator(".item-check").click();
+  await expect(inspector).toBeVisible();
+  await inspector
+    .getByRole("textbox", { name: "事项标题" })
+    .fill("等待审批回复");
+  await inspector.getByLabel("添加日期").selectOption("plannedDate");
+  await inspector.getByRole("button", { name: "明天", exact: true }).click();
+  await expect.poll(item).toMatchObject({
+    title: "等待审批回复",
+    plannedDate: addDays(todayIn("Asia/Shanghai"), 1),
+    lifecycle: "waiting",
+    endedAt: null,
+  });
+  await expect(waitingRow.locator(".pending-label")).toHaveCount(0);
+  await inspector.getByLabel("安排").selectOption("next");
+  await expect.poll(item).toMatchObject({
+    attention: "next",
+    lifecycle: "waiting",
+    endedAt: null,
+  });
+  await expect(waitingRow.locator(".pending-label")).toHaveCount(0);
+
+  await inspector.getByRole("button", { name: "关闭详情" }).click();
+  await waitingRow.press("Space");
+  await expect(
+    inspector.getByRole("button", { name: "解除等待" }),
+  ).toBeVisible();
+  await inspector
+    .getByRole("button", { name: "完成事项", exact: true })
+    .click();
+  await expect.poll(async () => (await item()).lifecycle).toBe("done");
+});
+
 test("A17 A18 — durable offline outbox, reload, reconnection and conflict resolution", async ({
   page,
   host,
@@ -876,7 +935,7 @@ test.describe("large fixture", () => {
     page,
     host,
   }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(performanceBudgetMs(120_000));
     const first: number[] = [];
     const recordFirst: number[] = [];
     const requests: number[] = [];
@@ -1061,9 +1120,15 @@ test.describe("large fixture", () => {
       body: JSON.stringify(result, null, 2),
       contentType: "application/json",
     });
-    expect(result.firstContentP95Ms).toBeLessThanOrEqual(1500);
-    expect(result.recordFirstContentP95Ms).toBeLessThanOrEqual(1000);
-    expect(result.visibilityCommitP95Ms).toBeLessThanOrEqual(100);
+    expect(result.firstContentP95Ms).toBeLessThanOrEqual(
+      performanceBudgetMs(1500),
+    );
+    expect(result.recordFirstContentP95Ms).toBeLessThanOrEqual(
+      performanceBudgetMs(1000),
+    );
+    expect(result.visibilityCommitP95Ms).toBeLessThanOrEqual(
+      performanceBudgetMs(100),
+    );
     await activate(nav(page, "随想记"));
     await activate(
       page
@@ -1170,11 +1235,10 @@ test("A07 A12 — drag across planning groups and onto dates", async ({
   await page.goto(host.origin + "/?view=schedule");
   const tomorrow = addDays(today, 1);
   const planDay = addDays(today, 2);
-  const timeline = touch ? ".timeline-list" : ".timeline-grid thead";
   await dragPointer(
     page,
     page.locator(".timeline-marker .dueDate[data-drag-date]"),
-    page.locator(`${timeline} [data-drop-date="${tomorrow}"]`),
+    page.locator(`.timeline-grid thead [data-drop-date="${tomorrow}"]`),
     touch,
   );
   await expect.poll(async () => (await load()).dueDate).toBe(tomorrow);
@@ -1522,6 +1586,68 @@ test("record dates — month and day folds persist independently", async ({
   await activate(december);
   await expect(note).toBeHidden();
   await expect(novemberNote).toBeVisible();
+});
+
+test("A12 — schedule list shows all upcoming dates without gaps", async ({
+  page,
+  host,
+}, testInfo) => {
+  const today = todayIn("Asia/Shanghai");
+  const week = addDays(today, 4);
+  const far = addDays(today, 72);
+  const { db, create, send } = scenario(
+    openDatabase(join(host.dataDir, "planner.sqlite")),
+  );
+  send({ kind: "settings", timezone: "Asia/Shanghai" });
+  const project = create("研究计划");
+  create("整理实验数据", {
+    parentId: project,
+    plannedDate: today,
+    dueDate: today,
+  });
+  create("整理本周议程", { parentId: project, plannedDate: today });
+  const waiting = create("确认反馈", { parentId: project });
+  send({ kind: "wait", id: waiting });
+  send({
+    kind: "update",
+    id: waiting,
+    fields: { followupDate: week },
+    base: { followupDate: null },
+  });
+  create("查看文献清单", { parentId: project, plannedDate: week });
+  create("撰写阶段报告", { parentId: project, dueDate: far });
+  create("已逾期的事项", { parentId: project, dueDate: addDays(today, -1) });
+  db.close();
+  const activate = (target: Locator) =>
+    testInfo.project.name === "webkit-mobile" ? target.tap() : target.click();
+  await ready(page, host.origin);
+  await activate(nav(page, "日程"));
+  await activate(page.getByRole("button", { name: "列表", exact: true }));
+  const cards = page.locator(".agenda-day");
+  const dateHeaders = cards.locator("time");
+  await expect(cards).toHaveCount(3);
+  await expect(dateHeaders.first()).toHaveAttribute("datetime", today);
+  await expect(dateHeaders.nth(1)).toHaveAttribute("datetime", week);
+  await expect(cards.first().locator("[data-row]")).toHaveCount(2);
+  await expect(
+    cards.nth(1).getByRole("button", { name: /跟进日 · 跟进/ }),
+  ).toBeVisible();
+  await expect(
+    cards.first().getByRole("button", { name: "研究计划", exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    page
+      .getByRole("region", { name: "逾期截止" })
+      .getByRole("button", { name: "已逾期的事项", exact: true }),
+  ).toBeVisible();
+  await expect(dateHeaders.last()).toHaveAttribute("datetime", far);
+  await expect(
+    cards.last().getByRole("button", { name: "撰写阶段报告", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("schedule-date-cards.png"),
+    animations: "disabled",
+  });
 });
 
 test("A12 — month agenda follows the visible month and date edits", async ({
@@ -2002,6 +2128,181 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
     (await boot()).items.find((item: { id: string }) => item.id === id);
   await expect.poll(async () => (await currentItem()).plannedDate).toBeNull();
   expect((await currentItem()).dueDate).toBe(today);
+});
+
+test("T19 — compact timeline removes only empty date columns", async ({
+  page,
+  host,
+}, testInfo) => {
+  const today = todayIn("Asia/Shanghai");
+  const first = addDays(today, -2);
+  const thirtieth = addDays(first, 29);
+  const distant = addDays(today, 65);
+  const database = join(host.dataDir, "planner.sqlite");
+  const initial = scenario(openDatabase(database));
+  initial.send({ kind: "settings", timezone: "Asia/Shanghai" });
+  const project = initial.create("Z 研究计划", { attention: "now" });
+  const other = initial.create("A 协作项目", { attention: "next" });
+  initial.create("已过安排", { parentId: other, plannedDate: first });
+  initial.create("协作截止", { parentId: other, dueDate: today });
+  initial.create("今天的安排", { parentId: project, plannedDate: today });
+  initial.create("独立安排", { plannedDate: today });
+  initial.create("第三十日截止", { parentId: other, dueDate: thirtieth });
+  initial.db.close();
+
+  const activate = (target: Locator) =>
+    testInfo.project.name === "webkit-mobile" ? target.tap() : target.click();
+  await ready(page, host.origin);
+  await activate(nav(page, "日程"));
+  const options = page.getByRole("group", { name: "时间线尺度" });
+  const all = options.getByRole("button", { name: "全部", exact: true });
+  const seven = options.getByRole("button", { name: "7 日", exact: true });
+  const thirty = options.getByRole("button", { name: "30 日", exact: true });
+  const toggle = page.getByRole("button", { name: "紧凑布局", exact: true });
+  const grid = page.locator(".timeline-grid");
+  const headers = grid.locator("thead time");
+  const axis = page.locator(".timeline-scroll");
+  const rowHeaders = grid.locator("th[scope=row] button");
+  const projectOrder = ["▾ Z 研究计划", "▾ A 协作项目", "▾ 独立事项"];
+  const column = (date: string) =>
+    grid.locator(`tr > [data-drop-date="${date}"]`).evaluateAll((cells) =>
+      cells.map((cell) => ({
+        content: cell.innerHTML,
+        width: cell.getBoundingClientRect().width,
+      })),
+    );
+  await expect(headers).toHaveCount(7);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(rowHeaders).toHaveText(projectOrder);
+  const todayColumn = await column(today);
+  await expect(grid.locator(`th[data-drop-date="${today}"] small`)).toHaveText(
+    /^今天 · 周/,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("full-schedule.png"),
+    animations: "disabled",
+  });
+  await activate(toggle);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(rowHeaders).toHaveText(projectOrder);
+  await expect(headers).toHaveCount(1);
+  await expect(headers.first()).toHaveAttribute("datetime", today);
+  expect(await column(today)).toEqual(todayColumn);
+  await activate(thirty);
+  await expect(headers).toHaveCount(30);
+  const thirtiethColumn = await column(thirtieth);
+  await expect(
+    grid.locator(`th[data-drop-date="${thirtieth}"] small`),
+  ).toHaveText(new RegExp(`^${thirtieth.slice(0, 4)} · 周`));
+  await activate(toggle);
+  await expect(headers).toHaveCount(2);
+  await expect(rowHeaders).toHaveText(projectOrder);
+  await expect(headers.last()).toHaveAttribute("datetime", thirtieth);
+  expect(await column(thirtieth)).toEqual(thirtiethColumn);
+  await activate(toggle);
+  await expect(headers).toHaveCount(30);
+  await activate(seven);
+  await expect(headers).toHaveCount(1);
+  await activate(all);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(headers).toHaveCount(30);
+  await expect(headers.first()).toHaveAttribute("datetime", first);
+  await expect(headers.last()).toHaveAttribute("datetime", thirtieth);
+
+  const extended = scenario(openDatabase(database));
+  extended.create("远期安排", { parentId: project, plannedDate: distant });
+  extended.db.close();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(rowHeaders).toHaveText(projectOrder);
+  await expect(headers).toHaveCount(4);
+  expect(
+    await headers.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("datetime")),
+    ),
+  ).toEqual([first, today, thirtieth, distant]);
+  const distantColumn = await column(distant);
+  await activate(toggle);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(headers).toHaveCount(68);
+  await expect(headers.last()).toHaveAttribute("datetime", distant);
+  await expect(rowHeaders).toHaveText(projectOrder);
+  expect(await column(distant)).toEqual(distantColumn);
+  await activate(toggle);
+  await expect(headers).toHaveCount(4);
+  const collaboration = grid.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: /协作项目/ }),
+  });
+  await expect(
+    collaboration
+      .locator(`td[data-drop-date="${first}"]`)
+      .getByRole("button", { name: /已过安排/ }),
+  ).toBeVisible();
+  await expect(
+    collaboration
+      .locator(`td[data-drop-date="${thirtieth}"]`)
+      .getByRole("button", { name: /第三十日截止/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "更远计划" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "下一段日期" })).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("compact-schedule.png"),
+    animations: "disabled",
+  });
+  const distantMarker = page.getByRole("button", { name: /远期安排.*计划日/ });
+  await activate(distantMarker);
+  await expect(page.getByRole("dialog", { name: "远期安排" })).toBeVisible();
+  await activate(page.getByRole("button", { name: "关闭", exact: true }));
+
+  const many = scenario(openDatabase(database));
+  many.send({ kind: "move", id: other, order: "tree", beforeId: project });
+  for (let day = 0; day < 12; day++) {
+    const mainline = many.create("后续主线 " + day);
+    many.create("后续活动 " + day, {
+      parentId: mainline,
+      plannedDate: addDays(distant, day + 1),
+    });
+  }
+  many.db.close();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(headers).toHaveCount(16);
+  await expect(headers.first()).toHaveAttribute("datetime", first);
+  await expect(headers.last()).toHaveAttribute(
+    "datetime",
+    addDays(distant, 12),
+  );
+  await expect(rowHeaders).toHaveCount(15);
+  await expect(rowHeaders.first()).toHaveText("▾ A 协作项目");
+  await expect(rowHeaders.nth(1)).toHaveText("▾ Z 研究计划");
+  await expect(rowHeaders.last()).toHaveText("▾ 独立事项");
+  const frozenColumn = grid.getByRole("columnheader", { name: "主线" });
+  const left = await frozenColumn.evaluate(
+    (cell) => cell.getBoundingClientRect().left,
+  );
+  expect(
+    await axis.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeGreaterThan(0);
+  await axis.evaluate((element) =>
+    element.scrollTo({ left: element.scrollWidth }),
+  );
+  await expect
+    .poll(() => axis.evaluate((element) => element.scrollLeft))
+    .toBeGreaterThan(0);
+  expect(
+    await frozenColumn.evaluate((cell) => cell.getBoundingClientRect().left),
+  ).toBeCloseTo(left);
+  await activate(page.getByRole("button", { name: /后续活动 11 ·/ }));
+  await expect(page.getByRole("dialog", { name: "后续活动 11" })).toBeVisible();
+  await activate(page.getByRole("button", { name: "关闭", exact: true }));
+  await activate(seven);
+  await expect(rowHeaders).toHaveText([
+    "▾ A 协作项目",
+    "▾ Z 研究计划",
+    "▾ 独立事项",
+  ]);
+  await activate(toggle);
+  await expect(headers).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "下一段日期" })).toBeVisible();
 });
 
 for (const [latency, interrupted] of [

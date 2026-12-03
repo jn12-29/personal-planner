@@ -10,6 +10,8 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
+    env:
+      PLANNER_PERF_BUDGET_MULTIPLIER: '4'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

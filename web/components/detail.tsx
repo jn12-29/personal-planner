@@ -262,10 +262,10 @@ export function Detail({
   const [date, setDate] = useState<DateField | null>(null);
   const [adding, setAdding] = useState(false);
   const ended = !active(item);
+  const waiting = item.lifecycle === "waiting";
   const ready = children.filter((child) => !active(child)).length;
   const fields = dateFields.filter(
-    (key) =>
-      item[key] && (key !== "followupDate" || item.lifecycle === "waiting"),
+    (key) => item[key] && (key !== "followupDate" || waiting),
   );
   return (
     <aside className="inspector" aria-label="事项详情">
@@ -312,24 +312,24 @@ export function Detail({
       </div>
       <div className="detail-actions">
         <button
-          className="button primary"
+          className={"button " + (waiting ? "quiet" : "primary")}
           onClick={() => actions.finish(item, ended ? "restore" : "complete")}
         >
           <Check />
-          {ended ? "恢复事项" : "完成"}
+          {ended ? "恢复事项" : waiting ? "完成事项" : "完成"}
         </button>
         {!ended && (
           <button
-            className="button quiet"
+            className={"button " + (waiting ? "primary" : "quiet")}
             onClick={() =>
               actions.execute({
-                kind: item.lifecycle === "waiting" ? "resume" : "wait",
+                kind: waiting ? "resume" : "wait",
                 id: item.id,
               })
             }
           >
-            {item.lifecycle === "waiting" ? <Play /> : <Pause />}
-            {item.lifecycle === "waiting" ? "解除等待" : "设为等待"}
+            {waiting ? <Play /> : <Pause />}
+            {waiting ? "解除等待" : "设为等待"}
           </button>
         )}
       </div>
@@ -446,7 +446,7 @@ export function Detail({
                   .filter(
                     (key) =>
                       !fields.includes(key) &&
-                      (key !== "followupDate" || item.lifecycle === "waiting"),
+                      (key !== "followupDate" || waiting),
                   )
                   .map((key) => (
                     <option key={key} value={key}>

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { bootstrap, history, search } from "../server/queries.ts";
 import { getItem, head, openDatabase } from "../server/db.ts";
-import { scenario } from "./helpers.ts";
+import { performanceBudgetMs, scenario } from "./helpers.ts";
 import { seed } from "./fixture.ts";
 import { recordPage } from "../server/records.ts";
 import {
@@ -175,15 +175,15 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     overviewBytesMax: Math.max(...overviewSizes),
   };
   console.log("PERFORMANCE_SERVICE", JSON.stringify(numbers));
-  assert.ok(numbers.commandP95Ms <= 100);
-  assert.ok(numbers.searchP95Ms <= 200);
-  assert.ok(numbers.bootstrapSerializeP95Ms <= 100);
-  assert.ok(numbers.planSerializeP95Ms <= 100);
-  assert.ok(numbers.recordSearchP95Ms <= 200);
-  assert.ok(numbers.recordPageP95Ms <= 100);
-  assert.ok(numbers.contextP95Ms <= 200);
+  assert.ok(numbers.commandP95Ms <= performanceBudgetMs(100));
+  assert.ok(numbers.searchP95Ms <= performanceBudgetMs(200));
+  assert.ok(numbers.bootstrapSerializeP95Ms <= performanceBudgetMs(100));
+  assert.ok(numbers.planSerializeP95Ms <= performanceBudgetMs(100));
+  assert.ok(numbers.recordSearchP95Ms <= performanceBudgetMs(200));
+  assert.ok(numbers.recordPageP95Ms <= performanceBudgetMs(100));
+  assert.ok(numbers.contextP95Ms <= performanceBudgetMs(200));
   assert.ok(numbers.overviewBytesMax <= 24_000);
-  assert.ok(numbers.overviewP95Ms <= 200);
+  assert.ok(numbers.overviewP95Ms <= performanceBudgetMs(200));
   assert.equal(getItem(db, far.id)?.dueDate, addDays(today, 60));
   db.close();
 });

@@ -1,19 +1,30 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { addDays, prettyDate } from "../../shared/dates.ts";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { addDays, daysApart, prettyDate } from "../../shared/dates.ts";
 import {
   active,
+  bySibling,
   labels,
   type DateField,
   type Item,
 } from "../../shared/model.ts";
-import { eventsFor, type DateEvent } from "../selectors.ts";
+import { dateSymbols, eventsFor, type DateEvent } from "../selectors.ts";
 import { Empty, Modal } from "./primitives.tsx";
 
-const symbols = {
-  plannedDate: "●",
-  dueDate: "◆",
-  followupDate: "■",
-} satisfies Record<DateField, string>;
+const dateHeading = new Intl.DateTimeFormat("zh-CN", {
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const weekdayHeading = new Intl.DateTimeFormat("zh-CN", {
+  weekday: "short",
+  timeZone: "UTC",
+});
 const priority = (event: DateEvent) =>
   event.fields.includes("dueDate")
     ? 0
@@ -47,7 +58,9 @@ export function Timeline({
   today,
   start,
   span,
-  mobile,
+  vertical = false,
+  compactPreference,
+  onCompactChange,
   visibleIds,
   open,
   edit,
@@ -55,22 +68,34 @@ export function Timeline({
   items: ReadonlyMap<string, Item>;
   today: string;
   start: string;
-  span: number;
-  mobile: boolean;
+  span: number | "all";
+  vertical?: boolean;
+  compactPreference?: boolean;
+  onCompactChange?: (compact: boolean) => void;
   visibleIds?: ReadonlySet<string>;
   open?: (item: Item) => void;
   edit?: (item: Item, field: DateField) => void;
 }) {
   const allDates = useMemo(() => eventsFor(items, true), [items]);
   const editable = Boolean(edit);
-  const days = Array.from({ length: span }, (_, index) =>
-    addDays(start, index),
-  );
-  const end = addDays(start, span);
   const [selected, setSelected] = useState<DateEvent>();
   const [folded, setFolded] = useState(new Set<string>());
-  const [limit, setLimit] = useState(10);
+  const dateAxis = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState("");
+  const [first, last] = useMemo(() => {
+    const days = [...allDates.keys()];
+    return [days[0], days.at(-1)];
+  }, [allDates]);
+  const from =
+    span === "all" ? (first && first < today ? first : today) : start;
+  const to =
+    span === "all"
+      ? last && last > today
+        ? last
+        : today
+      : addDays(start, span - 1);
+  const length = daysApart(from, to) + 1;
+  const compact = compactPreference ?? (span === "all" && length > 30);
   const rootIds = useMemo(() => {
     const roots = new Map<string, string>();
     const parents = new Set(
@@ -104,9 +129,31 @@ export function Timeline({
     }
     return result;
   }, [allDates, root, rootIds, visibleIds]);
+  const mainlineIds = new Set(
+    [...rootIds]
+      .filter(([id]) => !visibleIds || visibleIds.has(id))
+      .map(([, root]) => root),
+  );
+  const mainlines = [...mainlineIds]
+    .filter((id) => id !== "independent")
+    .map((id) => items.get(id)!)
+    .sort(bySibling)
+    .map(({ id }) => id);
+  if (mainlineIds.has("independent")) mainlines.push("independent");
+  const mainlineOrder = new Map(mainlines.map((id, index) => [id, index]));
+  const compareEvents = (a: DateEvent, b: DateEvent) =>
+    mainlineOrder.get(rootIds.get(a.item.id)!)! -
+      mainlineOrder.get(rootIds.get(b.item.id)!)! ||
+    priority(a) - priority(b) ||
+    a.item.title.localeCompare(b.item.title, "zh-CN") ||
+    bySibling(a.item, b.item);
+  const scheduled = [...dates].filter(([date]) => date >= from && date <= to);
+  const days = compact
+    ? scheduled.map(([date]) => date)
+    : Array.from({ length }, (_, index) => addDays(from, index));
   const tracks = new Map<string, Map<string, DateEvent[]>>();
-  for (const day of days)
-    for (const event of dates.get(day)?.values() ?? []) {
+  for (const [day, entries] of vertical ? [] : scheduled)
+    for (const event of entries.values()) {
       const root = rootIds.get(event.item.id) ?? "independent";
       const track = tracks.get(root) ?? new Map();
       const list = track.get(day) ?? [];
@@ -115,12 +162,13 @@ export function Timeline({
       tracks.set(root, track);
     }
   const far = Map.groupBy(
-    [...dates].filter(([date]) => date >= end && date >= today),
+    [...dates].filter(([date]) => date > to && date >= today),
     ([date]) => date.slice(0, 7),
   );
   const past = [...dates]
-    .filter(([date]) => date < today && date < start)
-    .flatMap(([, rows]) => [...rows.values()]);
+    .filter(([date]) => date < today && date < from)
+    .reverse()
+    .flatMap(([, rows]) => [...rows.values()].sort(compareEvents));
   const undated = [...items.values()].filter(
     (item) =>
       inFocus(item.id) &&
@@ -128,12 +176,13 @@ export function Timeline({
       !item.plannedDate &&
       (visibleIds || ["now", "next"].includes(item.attention)),
   );
+  const nearEnd = addDays(today, 7);
   const period = (day: string) =>
     day < today
       ? "past"
       : day === today
         ? "today"
-        : day <= addDays(today, 7)
+        : day <= nearEnd
           ? "near"
           : "future";
   const zone = (day: string) =>
@@ -142,13 +191,9 @@ export function Timeline({
     ];
   const groupName = (id: string) =>
     id === "independent" ? "独立事项" : (items.get(id)?.title ?? "事项");
-  const mainlines = [
-    ...new Set(
-      [...rootIds]
-        .filter(([id]) => !visibleIds || visibleIds.has(id))
-        .map(([, root]) => root),
-    ),
-  ].sort((a, b) => groupName(a).localeCompare(groupName(b), "zh-CN"));
+  const trackRows = mainlines
+    .filter((id) => tracks.has(id))
+    .map((id) => [id, tracks.get(id)!] as const);
   function marker(event: DateEvent) {
     const Marker = open ? "button" : "div";
     return (
@@ -169,7 +214,7 @@ export function Timeline({
               data-drag-date={editable ? event.item.id : undefined}
               data-drag-fields={editable ? field : undefined}
             >
-              {symbols[field]}{" "}
+              {dateSymbols[field]}{" "}
               <span className="timeline-type">{labels.date[field]}</span>
             </span>
           ))}
@@ -179,11 +224,7 @@ export function Timeline({
     );
   }
   function events(list: DateEvent[], max = 2) {
-    const rows = [...list].sort(
-      (a, b) =>
-        priority(a) - priority(b) ||
-        a.item.title.localeCompare(b.item.title, "zh-CN"),
-    );
+    const rows = [...list].sort(compareEvents);
     return (
       <>
         {rows.slice(0, max).map(marker)}
@@ -202,6 +243,19 @@ export function Timeline({
   return (
     <div className="timeline">
       <div className="timeline-legend" aria-label="时间标记图例">
+        {onCompactChange && (
+          <button
+            type="button"
+            className="button quiet timeline-layout-toggle"
+            aria-pressed={compact}
+            onClick={() => {
+              onCompactChange(!compact);
+              dateAxis.current?.scrollTo({ left: 0 });
+            }}
+          >
+            紧凑布局
+          </button>
+        )}
         <span className="plannedDate">● 计划日</span>
         <span className="dueDate">◆ 截止日</span>
         <span className="followupDate">■ 跟进日</span>
@@ -212,7 +266,7 @@ export function Timeline({
               value={root}
               onChange={(event) => {
                 setFocus(event.target.value);
-                setLimit(10);
+                dateAxis.current?.scrollTo({ left: 0 });
               }}
             >
               <option value="">全部主线</option>
@@ -226,12 +280,12 @@ export function Timeline({
         )}
       </div>
       {!!past.length && (
-        <details className="timeline-aux">
-          <summary>已过日期 · {past.length} 项待留意</summary>
-          {past
-            .slice(-25)
-            .reverse()
-            .map((event) => (
+        <TimelineDetails
+          className="timeline-aux"
+          label={`已过日期 · ${past.length} 项待留意`}
+        >
+          {() =>
+            past.map((event) => (
               <div
                 className="timeline-aux-row"
                 key={event.date + event.item.id}
@@ -240,13 +294,11 @@ export function Timeline({
                 <time dateTime={event.date}>{event.date}</time>
                 {marker(event)}
               </div>
-            ))}
-          {past.length > 25 && (
-            <p className="muted">更早的 {past.length - 25} 项可在列表查看。</p>
-          )}
-        </details>
+            ))
+          }
+        </TimelineDetails>
       )}
-      {mobile ? (
+      {vertical ? (
         <ol className="timeline-list" aria-label="日期轴">
           {days.map((day, index) => {
             const list = [...(dates.get(day)?.values() ?? [])];
@@ -275,36 +327,37 @@ export function Timeline({
         </ol>
       ) : (
         <div
+          ref={dateAxis}
           className="timeline-scroll"
+          style={{ "--timeline-days": days.length } as CSSProperties}
           tabIndex={0}
           aria-label="按主线排列的日期轴"
         >
-          <table
-            className={
-              span === 30 ? "timeline-grid month-scale" : "timeline-grid"
-            }
-          >
+          <table className="timeline-grid">
             <thead>
               <tr>
                 <th scope="col">主线</th>
-                {days.map((day) => (
-                  <th
-                    key={day}
-                    scope="col"
-                    className={period(day)}
-                    data-drop-date={editable ? day : undefined}
-                  >
-                    <time dateTime={day}>{day.slice(5).replace("-", "/")}</time>
-                    {(day === today ||
-                      day === start ||
-                      day === addDays(today, 1) ||
-                      day === addDays(today, 8)) && <small>{zone(day)}</small>}
-                  </th>
-                ))}
+                {days.map((day) => {
+                  const date = Date.parse(day);
+                  return (
+                    <th
+                      key={day}
+                      scope="col"
+                      className={period(day)}
+                      data-drop-date={editable ? day : undefined}
+                    >
+                      <time dateTime={day}>{dateHeading.format(date)}</time>
+                      <small>
+                        {day === today ? "今天" : day.slice(0, 4)} ·{" "}
+                        {weekdayHeading.format(date)}
+                      </small>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>
-              {[...tracks].slice(0, limit).map(([id, track]) => (
+              {trackRows.map(([id, track]) => (
                 <tr key={id}>
                   <th scope="row">
                     <button
@@ -344,14 +397,6 @@ export function Timeline({
             </tbody>
           </table>
           {!tracks.size && <Empty>这段日期没有安排。</Empty>}
-          {tracks.size > limit && (
-            <button
-              className="button quiet"
-              onClick={() => setLimit(limit + 10)}
-            >
-              显示更多主线
-            </button>
-          )}
         </div>
       )}
       {!!far.size && (
@@ -379,32 +424,33 @@ export function Timeline({
         </section>
       )}
       {!!undated.length && (
-        <details className="timeline-aux">
-          <summary>待定日期 · {undated.length} 项</summary>
-          {undated.slice(0, 30).map((item) => (
-            <div className="timeline-aux-row" key={item.id}>
-              {open ? (
-                <button
-                  className="text-button"
-                  onClick={() => open(item)}
-                  data-drag-date={editable ? item.id : undefined}
-                  data-drag-fields={editable ? "plannedDate" : undefined}
-                >
-                  {item.title}
-                </button>
-              ) : (
-                <span>{item.title}</span>
-              )}
-              <span className="muted">
-                {labels.attention[item.attention]}
-                {item.dueDate ? " · 截止 " + item.dueDate : ""}
-              </span>
-            </div>
-          ))}
-          {undated.length > 30 && (
-            <p className="muted">可在规划页查看其余事项。</p>
-          )}
-        </details>
+        <TimelineDetails
+          className="timeline-aux"
+          label={`待定日期 · ${undated.length} 项`}
+        >
+          {() =>
+            undated.map((item) => (
+              <div className="timeline-aux-row" key={item.id}>
+                {open ? (
+                  <button
+                    className="text-button"
+                    onClick={() => open(item)}
+                    data-drag-date={editable ? item.id : undefined}
+                    data-drag-fields={editable ? "plannedDate" : undefined}
+                  >
+                    {item.title}
+                  </button>
+                ) : (
+                  <span>{item.title}</span>
+                )}
+                <span className="muted">
+                  {labels.attention[item.attention]}
+                  {item.dueDate ? " · 截止 " + item.dueDate : ""}
+                </span>
+              </div>
+            ))
+          }
+        </TimelineDetails>
       )}
       {selected && selectedItem && open && edit && (
         <Modal

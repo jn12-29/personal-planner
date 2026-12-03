@@ -785,7 +785,6 @@ export function App() {
         items={state.items}
         today={today}
         row={render}
-        mobile={mobile}
         timelineOpen={open}
         timelineEdit={(item, field) =>
           setOverlay({ kind: "date", item, field })

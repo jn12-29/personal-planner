@@ -12,6 +12,12 @@ import { head, migrate, openDatabase } from "../server/db.ts";
 
 export const moment = new Date("2026-12-01T09:30:00.000Z");
 
+const performanceBudgetMultiplier = Number(
+  process.env.PLANNER_PERF_BUDGET_MULTIPLIER ?? 1,
+);
+export const performanceBudgetMs = (milliseconds: number) =>
+  milliseconds * performanceBudgetMultiplier;
+
 export function scenario(db = openDatabase(":memory:")) {
   migrate(db);
   const client = randomUUID();

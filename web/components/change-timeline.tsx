@@ -177,7 +177,7 @@ export function ChangeTimeline({
               today={today}
               start={today}
               span={8}
-              mobile
+              vertical
             />
           </>
         ) : (

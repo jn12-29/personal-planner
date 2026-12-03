@@ -1,6 +1,7 @@
 # Personal Planner
 
 - 以 [产品规格](design/PRODUCT_SPEC.md) 为行为与验收依据。
+- 文档描述当前行为，原位修订过时内容，只补充读者使用、维护或验收所需的信息。README 面向使用者，AGENTS.md 只保留新会话需要的项目约定。
 - `web/` 负责界面和离线队列，`shared/` 定义命令与类型，`server/` 负责访问控制与事务，`cli/` 是独立客户端。代码、注释和标识符使用英文。
 - 操作规划数据用 `planner --help` 查命令。可用 `planner overview` 快速了解当前安排。获得送审授权后，用 `planner changes load` 暂存短 JSON 意图。 [Agent 接入](docs/AGENT_GUIDE.md)
 - 开发和测试使用隔离数据。生产配置、数据库和快照保存在仓库外。更新生产前创建快照，切换后验证原地址。生产部署、GitHub 发布和仓库公开分别遵循相应授权。 [运维](docs/OPERATIONS.md)

@@ -99,6 +99,12 @@ export function eventsFor(
   return new Map([...dates].sort(([a], [b]) => a.localeCompare(b)));
 }
 
+export const dateSymbols = {
+  plannedDate: "●",
+  dueDate: "◆",
+  followupDate: "■",
+} satisfies Record<DateField, string>;
+
 export function dateLabel(field: DateField, date: string, today: string) {
   if (field === "dueDate") {
     if (date < today) return "已逾期 " + daysApart(date, today) + " 天";
