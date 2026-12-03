@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { localDay } from "../shared/dates.ts";
 import {
   recordEditable,
+  sameRecordLinks,
   type PlannerRecord,
   type RecordCommand,
   type RecordScope,
@@ -105,18 +106,17 @@ export function recordPage(
     ))`);
     bindings.push(query, query);
   }
-  if (options.from || options.to) {
+  const usesOccurrence = options.dateField === "occurrence";
+  const date = usesOccurrence
+    ? "coalesce(occurred_on, planner_local_day(created_at))"
+    : "planner_local_day(created_at)";
+  if (usesOccurrence || options.from || options.to) {
     const timezone = settings(db).timezone ?? "UTC";
-    db.function("planner_local_day", (value) =>
+    db.function("planner_local_day", { deterministic: true }, (value) =>
       localDay(new Date(String(value)), timezone),
     );
-    const created = "planner_local_day(created_at)";
-    const byOccurrence = options.dateField === "occurrence";
-    const date = byOccurrence
-      ? "coalesce(occurred_on, " + created + ")"
-      : created;
     // An adjacent UTC day covers all workspace offsets before the exact local-day check.
-    const occurrence = byOccurrence ? "occurred_on IS NOT NULL OR " : "";
+    const occurrence = usesOccurrence ? "occurred_on IS NOT NULL OR " : "";
     if (options.from) {
       clauses.push(
         "(" + occurrence + "created_at >= coalesce(date(?, '-1 day'), ''))",
@@ -135,12 +135,15 @@ export function recordPage(
   const where = " WHERE " + clauses.join(" AND ");
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 50;
-  const order = " ORDER BY created_at DESC, id LIMIT ? OFFSET ?";
+  const order = usesOccurrence
+    ? ` ORDER BY ${date} DESC, created_at DESC, id`
+    : " ORDER BY created_at DESC, id";
+  const pagination = order + " LIMIT ? OFFSET ?";
   const selectPage = query
     ? `SELECT ${recordColumns}, page.total FROM (
-        SELECT id, count(*) OVER () AS total FROM records${where}${order}
-      ) AS page JOIN records ON records.id = page.id ORDER BY records.created_at DESC, records.id`
-    : dataSelect + where + order;
+        SELECT id AS record_id, count(*) OVER () AS total FROM records${where}${pagination}
+      ) AS page JOIN records ON records.id = page.record_id${order}`
+    : dataSelect + where + pagination;
   const results = db.prepare(selectPage).all(...bindings, limit, offset);
   const total =
     query && (results.length || !offset)
@@ -259,10 +262,12 @@ export function applyRecord(
   if (command.kind === "recordUpdate") {
     const { fields, base } = command;
     const keys = recordEditable.filter((key) => key in fields);
+    const matches = (key: (typeof keys)[number], candidate: typeof fields) =>
+      key === "links"
+        ? !!candidate.links && sameRecordLinks(prior.links, candidate.links)
+        : prior[key] === candidate[key];
     const conflicts = keys.filter(
-      (key) =>
-        !(key in base) ||
-        (prior[key] !== base[key] && prior[key] !== fields[key]),
+      (key) => !(key in base) || (!matches(key, base) && !matches(key, fields)),
     );
     if (conflicts.length)
       conflict("RECORD_CONFLICT", "这条记录已被修改。", {
@@ -272,11 +277,24 @@ export function applyRecord(
           fields: Object.fromEntries(conflicts.map((key) => [key, prior[key]])),
         },
       });
-    if (keys.some((key) => fields[key] !== prior[key]))
+    if (fields.links) {
+      if (
+        new Set(fields.links.map(({ itemId }) => itemId)).size !==
+        fields.links.length
+      )
+        reject("DUPLICATE_LINK", "同一事项只需关联一次。");
+      const existing = new Set(prior.links.map(({ itemId }) => itemId));
+      for (const { itemId } of fields.links)
+        if (!existing.has(itemId) && m.item(itemId).deletedAt)
+          reject("INACTIVE", "关联事项已移入回收站。");
+    }
+    if (keys.some((key) => !matches(key, fields)))
       m.putRecord(prior.id, { ...prior, ...fields });
     if (fields.remindOnHome !== undefined && keys.length === 1)
       return fields.remindOnHome ? "已开启首页提醒" : "已关闭首页提醒";
-    return fields.triaged ? "已整理记录" : "已保存记录";
+    if (fields.triaged !== undefined && keys.length === 1)
+      return fields.triaged ? "已整理记录" : "已标为待整理";
+    return "已保存记录";
   }
   return reject("INVALID_COMMAND", "无法处理记录命令。");
 }

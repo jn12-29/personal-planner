@@ -261,6 +261,7 @@ try {
       file: { type: "string" },
       context: { type: "string" },
       offset: { type: "string" },
+      full: { type: "boolean" },
       limit: { type: "string" },
       scope: { type: "string" },
       parent: { type: "string" },
@@ -528,14 +529,22 @@ try {
         actions: [action],
       });
     } else if (command === "review" && !argument) {
+      if (
+        values.full &&
+        (values.limit !== undefined || values.offset !== undefined)
+      )
+        usage(
+          "Use --full for the complete range or use --limit and --offset to page.",
+        );
       result = await send(
         route("/review", {
           days: operation,
           from: values.from,
           to: values.to,
           item: values.item,
-          limit: values.limit ?? "50",
+          limit: values.full ? undefined : (values.limit ?? "50"),
           offset: values.offset,
+          full: values.full ? "true" : undefined,
         }),
       );
     } else if (
@@ -568,6 +577,9 @@ try {
           : argument;
       if (typeof body !== "string" || !body.trim())
         usage("Supply record text or --stdin.");
+      const project = values.link
+        ? await send(route("/items/resolve", { name: values.link }))
+        : undefined;
       result = await direct(origin, stored, {
         kind: "agentBatch",
         summary: capture ? "CLI 记下原文" : "CLI 保存记录",
@@ -579,9 +591,7 @@ try {
             triaged: !capture,
             remindOnHome: values["remind-on-home"],
             occurredOn: values.date ?? null,
-            links: values.link
-              ? [{ itemId: values.link, role: "related" }]
-              : [],
+            links: project ? [{ itemId: project.id, role: "related" }] : [],
           },
         ],
       });

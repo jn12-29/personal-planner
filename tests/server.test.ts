@@ -525,11 +525,12 @@ test("Release — default macOS production startup is empty, loopback-only and d
       signals: false,
       autoBackup: false,
     });
-    assert.equal((await boot()).inboxRecords, 1);
+    assert.equal((await boot()).inboxRecords, 0);
     const captured = await fetch(
       application.origin + "/api/records/" + record,
     ).then((res) => res.json());
     assert.equal(captured.body, "首次启动记录");
+    assert.equal(captured.triaged, true);
   } finally {
     await application?.stop();
     await storage.dispose();

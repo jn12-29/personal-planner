@@ -56,11 +56,8 @@ import {
   type DateEvent,
 } from "./selectors.ts";
 import { useResource } from "./resource.ts";
-import {
-  InboxRecords,
-  Records,
-  recordDatePreferencesKey,
-} from "./components/records.tsx";
+import { Records, recordDatePreferencesKey } from "./components/records.tsx";
+import { Journal } from "./components/journal.tsx";
 import { Timeline } from "./components/timeline.tsx";
 import { BranchFilter } from "./components/branch-filter.tsx";
 
@@ -115,9 +112,12 @@ export function Plan({
   later,
   setLater,
   inboxOnly,
+  journalPending,
+  setJournalPending,
   recordCount,
   timezone,
   openRecord,
+  openItem,
 }: {
   items: ReadonlyMap<string, Item>;
   today: string;
@@ -126,9 +126,12 @@ export function Plan({
   later: boolean;
   setLater: (show: boolean) => void;
   inboxOnly?: boolean;
+  journalPending: boolean;
+  setJournalPending: (pending: boolean) => void;
   recordCount: number;
   timezone: string;
   openRecord: (id: string) => void;
+  openItem: (id: string) => void;
 }) {
   const [added, setAdded] = useState<Attention | null>(null);
   const [folded, setFolded] = useState<(Attention | "records")[]>(() => {
@@ -214,63 +217,54 @@ export function Plan({
     );
   }
 
+  if (inboxOnly)
+    return (
+      <Journal
+        scope={journalPending ? "inbox" : "active"}
+        setScope={(scope) => setJournalPending(scope === "inbox")}
+        timezone={timezone}
+        open={openRecord}
+        openItem={openItem}
+        inboxCount={recordCount}
+        inboxOpen={!folded.includes("records")}
+        toggleInbox={() => toggleFolded("records")}
+        inboxItems={group("inbox", "暂无待整理事项。")}
+      />
+    );
   return (
     <>
       <Capture global />
-      {inboxOnly ? (
-        <InboxRecords
-          timezone={timezone}
-          open={openRecord}
-          inboxRecords={
-            <Section
-              title="待整理记录"
-              count={recordCount}
-              open={!folded.includes("records")}
-              toggle={() => toggleFolded("records")}
-            >
-              <Records scope="inbox" timezone={timezone} open={openRecord} />
-            </Section>
-          }
-          inboxItems={group(
-            "inbox",
-            recordCount ? "暂无待整理事项。" : "暂无待整理事项。新想法随时记。",
-          )}
-        />
-      ) : (
-        <>
-          {incoming.length > 0 && (
-            <button
-              type="button"
-              className="inbox-entry"
-              data-drop-attention="inbox"
-              onClick={inbox}
-            >
-              <NotebookPen />
-              <span>{labels.inbox}</span>
-              <strong>{incoming.length} 项</strong>待整理事项
-              <ChevronRight />
-            </button>
-          )}
-          {group("now", "当前没有事项。把准备投入精力的事安排到这里。")}
-          {!!attention.length && (
-            <Section title="需要留意" count={attention.length}>
-              <List
-                items={attention}
-                row={(item) => row(item, { orderable: false })}
-                empty=""
-              />
-            </Section>
-          )}
-          <Records
-            scope="home"
-            timezone={timezone}
-            open={openRecord}
-            empty={false}
-          />
-          {group("next", "接下来准备做什么？")}
-          {group("later", "以后再考虑的事项会出现在这里。")}
-        </>
+      {incoming.length > 0 && (
+        <button
+          type="button"
+          className="inbox-entry"
+          data-drop-attention="inbox"
+          onClick={inbox}
+        >
+          <NotebookPen />
+          <span>{labels.inbox}</span>
+          <strong>{incoming.length} 项</strong>待整理事项
+          <ChevronRight />
+        </button>
       )}
+      {group("now", "当前没有事项。把准备投入精力的事安排到这里。")}
+      {!!attention.length && (
+        <Section title="需要留意" count={attention.length}>
+          <List
+            items={attention}
+            row={(item) => row(item, { orderable: false })}
+            empty=""
+          />
+        </Section>
+      )}
+      <Records
+        scope="home"
+        timezone={timezone}
+        open={openRecord}
+        empty={false}
+      />
+      {group("next", "接下来准备做什么？")}
+      {group("later", "以后再考虑的事项会出现在这里。")}
     </>
   );
 }

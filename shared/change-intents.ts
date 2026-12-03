@@ -45,7 +45,10 @@ const action = z.discriminatedUnion("kind", [
       .default([]),
     refs: refs.max(100).default([]),
   }),
-  recordUpdate.omit({ id: true, base: true }).extend(record),
+  recordUpdate.omit({ id: true, base: true }).extend({
+    ...record,
+    fields: recordUpdate.shape.fields.omit({ links: true }),
+  }),
   recordLink.omit({ id: true, itemId: true }).extend({ ...record, ...item }),
   recordLifecycle.omit({ id: true }).extend(record),
 ]);

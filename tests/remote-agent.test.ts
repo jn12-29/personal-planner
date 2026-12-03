@@ -7,8 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import packageInfo from "../cli/package.json" with { type: "json" };
+import type { ResultRow } from "../shared/model.ts";
 import { serve } from "../server/http.js";
-import { freePort, temporary } from "./helpers.ts";
+import { openDatabase } from "../server/db.ts";
+import { freePort, scenario, temporary } from "./helpers.ts";
 
 const run = promisify(execFile);
 
@@ -76,7 +78,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       "MEMORY.md",
     ]);
     const guide = await readFile(join(agentDirectory, "AGENTS.md"), "utf8");
-    assert.match(guide, /planner review --from/);
+    assert.match(guide, /planner review --from .* --full --json/);
     const memo = "# 用户备忘\n周报按主线归纳。\n";
     const memoPath = join(agentDirectory, "MEMORY.md");
     await writeFile(memoPath, memo);
@@ -236,7 +238,16 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       assert.ok(!text.includes(recordId));
     }
     const original = "补记的实验观察\n" + "证据。".repeat(500) + "正文尾部";
-    const late = await cli("record", "add", original, "--date", "2001-01-02");
+    const late = await cli(
+      "record",
+      "add",
+      original,
+      "--date",
+      "2001-01-02",
+      "--link",
+      item.title,
+    );
+    assert.equal(late.patch.records[0].links[0].itemId, item.id);
     const secondNote = await cli(
       "record",
       "add",
@@ -275,6 +286,101 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       (await cli("record", "show", late.patch.records[0].id)).body,
       original,
     );
+    const journal = scenario(
+      openDatabase(join(storage.dataDir, "planner.sqlite")),
+    );
+    const completed = journal.create("复现实验", { parentId: item.id });
+    const cancelled = journal.create("取消旧对照", { parentId: item.id });
+    const next = journal.create("提交结果复核", {
+      parentId: item.id,
+      attention: "next",
+      plannedDate: "2001-01-08",
+    });
+    journal.create("提交结果复核", { parentId: beta.patch.items[0].id });
+    const endedAt = new Date("2001-01-05T09:00:00.000Z");
+    journal.send({ kind: "complete", id: completed }, { now: endedAt });
+    journal.send({ kind: "cancel", id: cancelled }, { now: endedAt });
+    for (let index = 0; index < 52; index++) {
+      journal.send({
+        kind: "recordCreate",
+        id: randomUUID(),
+        body: "复现笔记 " + index,
+        occurredOn: "2001-01-05",
+      });
+      journal.create("后续检查 " + index, {
+        parentId: item.id,
+        attention: "later",
+      });
+    }
+    journal.db.close();
+    await assert.rejects(
+      run(
+        executable,
+        ["record", "add", "不能猜测归属", "--link", "提交结果复核"],
+        cliOptions,
+      ),
+      (error: { stderr: string }) => {
+        const details = JSON.parse(error.stderr);
+        assert.equal(details.code, "AMBIGUOUS_TARGET");
+        assert.equal(details.candidates.length, 2);
+        return true;
+      },
+    );
+    const contribution = await cli(
+      "record",
+      "add",
+      "复现实验结果已核对",
+      "--link",
+      item.title + " / 提交结果复核",
+      "--date",
+      "2001-01-05",
+    );
+    assert.equal(contribution.patch.records[0].links[0].itemId, next);
+    const full = await cli(
+      "review",
+      "--from",
+      "2001-01-01",
+      "--to",
+      "2001-01-07",
+      "--full",
+      "--json",
+    );
+    assert.equal(full.nextOffset, null);
+    assert.equal(full.records.nextOffset, null);
+    assert.equal(full.records.rows.length, 55);
+    assert.ok(full.pending.length > 50);
+    assert.equal(
+      full.pending.find(({ item }: ResultRow) => item.id === next).item
+        .plannedDate,
+      "2001-01-08",
+    );
+    const longEntry = full.records.rows.find(
+      ({ id }: { id: string }) => id === late.patch.records[0].id,
+    );
+    assert.equal(longEntry.body, original);
+    assert.equal(longEntry.truncated, false);
+    assert.equal(longEntry.links[0].path, item.title);
+    assert.deepEqual(
+      full.records.rows.find(
+        ({ id }: { id: string }) => id === secondNote.patch.records[0].id,
+      ).links,
+      [],
+    );
+    assert.equal(
+      full.records.rows.find(
+        ({ id }: { id: string }) => id === contribution.patch.records[0].id,
+      ).source,
+      "agent",
+    );
+    for (const [id, lifecycle] of [
+      [completed, "done"],
+      [cancelled, "cancelled"],
+    ]) {
+      const row = full.rows.find(({ item }: ResultRow) => item.id === id);
+      assert.equal(row.item.lifecycle, lifecycle);
+      assert.equal(row.item.endedAt, endedAt.toISOString());
+      assert.equal(row.path, item.title);
+    }
     const before = await cli("workspace", "active", "--limit", "1");
     const intent = {
       title: "Draft from an independent machine",

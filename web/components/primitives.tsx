@@ -116,7 +116,7 @@ export function Capture({
   const input = useRef<HTMLTextAreaElement>(null);
   const submit = async (
     event: { preventDefault: () => void },
-    kind: "item" | "record" | "kept" = global || recordFor ? "record" : "item",
+    kind: "item" | "record" | "inbox" = global || recordFor ? "record" : "item",
   ) => {
     event.preventDefault();
     if (running) return;
@@ -151,7 +151,7 @@ export function Capture({
             kind: "recordCreate",
             id: uuid(),
             body: value,
-            triaged: !!recordFor || kind === "kept",
+            triaged: kind !== "inbox",
             remindOnHome,
             links: recordFor ? [{ itemId: recordFor, role: "related" }] : [],
           },
@@ -240,9 +240,9 @@ export function Capture({
                 type="button"
                 className="text-button"
                 disabled={running}
-                onClick={(event) => void submit(event, "kept")}
+                onClick={(event) => void submit(event, "inbox")}
               >
-                仅记录
+                记为待整理
               </button>
             </>
           )}

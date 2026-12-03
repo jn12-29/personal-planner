@@ -20,6 +20,7 @@ import {
   unpack,
 } from "./db.ts";
 import { inboxRecordCount, recordPage } from "./records.ts";
+import { reject, type PlannerError } from "./errors.ts";
 
 export const pageSize = 50;
 
@@ -142,6 +143,56 @@ export function paths(db: DatabaseSync) {
     return result;
   }
   return trail;
+}
+
+export function resolveNamedItem(
+  db: DatabaseSync,
+  reference: string,
+  restore = false,
+  path = paths(db),
+) {
+  const name = reference.normalize("NFC");
+  db.function("planner_intent_name", { deterministic: true }, (value) =>
+    String(value).normalize("NFC"),
+  );
+  const scope = restore
+    ? "(deleted_at IS NOT NULL OR lifecycle IN ('done','cancelled'))"
+    : "deleted_at IS NULL";
+  const candidates = db
+    .prepare(
+      "SELECT id,title FROM items WHERE " +
+        scope +
+        " AND (planner_intent_name(title) = ? OR " +
+        "substr(?, -length(planner_intent_name(title)) - 3) = ' / ' || planner_intent_name(title)) ORDER BY id",
+    )
+    .all(name, name)
+    .map(({ id, title }) => ({
+      id: String(id),
+      title: String(title),
+      path: path(String(id)),
+    }))
+    .filter(
+      ({ title, path }) =>
+        title.normalize("NFC") === name || path.normalize("NFC") === name,
+    );
+  if (candidates.length === 1) return candidates[0];
+  rejectAmbiguousReference(reference, candidates);
+}
+
+export function rejectAmbiguousReference(
+  reference: string,
+  candidates: NonNullable<PlannerError["details"]["candidates"]>,
+): never {
+  if (!candidates.length)
+    reject("TARGET_NOT_FOUND", "找不到与「" + reference + "」完全匹配的对象。");
+  reject(
+    "AMBIGUOUS_TARGET",
+    "「" + reference + "」匹配多个对象，请指定完整路径或候选 ID。",
+    {
+      candidates: candidates.slice(0, 20),
+      count: candidates.length,
+    },
+  );
 }
 
 function itemAncestors(db: DatabaseSync) {
@@ -346,6 +397,7 @@ export function review(
     itemId?: string;
     offset?: number;
     limit?: number;
+    full?: boolean;
   } = {},
 ) {
   const timezone = settings(db).timezone ?? "UTC";
@@ -383,12 +435,12 @@ export function review(
   const offset = filter.offset ?? 0;
   const limit = filter.limit ?? 50;
   const records = recordPage(db, {
-    bodyLimit: 1200,
+    bodyLimit: filter.full ? undefined : 1200,
     from: start,
     to: end,
     itemId: filter.itemId,
     offset,
-    limit,
+    limit: filter.full ? -1 : limit,
     dateField: "occurrence",
   });
   return {
@@ -396,17 +448,31 @@ export function review(
     revision: records.revision,
     timezone,
     rows:
-      filter.limit === undefined ? rows : rows.slice(offset, offset + limit),
+      filter.full || filter.limit === undefined
+        ? rows
+        : rows.slice(offset, offset + limit),
     total: rows.length,
     nextOffset:
-      filter.limit !== undefined && offset + limit < rows.length
+      !filter.full && filter.limit !== undefined && offset + limit < rows.length
         ? offset + limit
         : records.nextOffset,
-    stale: filter.limit === undefined ? stale : stale.slice(0, limit),
-    pending: pending.slice(0, limit),
+    stale:
+      filter.full || filter.limit === undefined ? stale : stale.slice(0, limit),
+    pending: filter.full ? pending : pending.slice(0, limit),
     inbox,
     from: start,
     to: end,
-    records,
+    records: filter.full
+      ? {
+          ...records,
+          rows: records.rows.map((record) => ({
+            ...record,
+            links: record.links.map((link) => ({
+              ...link,
+              path: path(link.itemId),
+            })),
+          })),
+        }
+      : records,
   };
 }

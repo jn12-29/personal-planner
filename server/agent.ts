@@ -20,11 +20,18 @@ import {
 } from "./agent-documents.ts";
 import { runAgentCommand } from "./commands.ts";
 import { agentSocketPath } from "./config.js";
-import { activeSql, childCounts, head, items, settings } from "./db.ts";
+import {
+  activeSql,
+  childCounts,
+  getItem,
+  head,
+  items,
+  settings,
+} from "./db.ts";
 import { reject } from "./errors.ts";
 import { formatError, integer, jsonRequests, notFound } from "./http-json.ts";
 import { plannerReads } from "./planner-reads.ts";
-import { bootstrap } from "./queries.ts";
+import { bootstrap, paths, resolveNamedItem } from "./queries.ts";
 import { recordPage } from "./records.ts";
 import { overviewMarkdown } from "./workspace-context.ts";
 import { changeRoutes, changeSchemas } from "./change-routes.ts";
@@ -37,6 +44,20 @@ export function agentRoutes(
   prefix: "/v2" | "/api/agent/v2",
 ) {
   const routes = express.Router();
+  routes.get("/items/resolve", (req, res) => {
+    const value = req.query.name;
+    if (typeof value !== "string" || !value.trim())
+      reject("BAD_QUERY", "请输入事项名称、完整路径或 ID。");
+    const reference = value.trim();
+    if (idSchema.safeParse(reference).success) {
+      const item = getItem(db, reference);
+      if (item && !item.deletedAt) {
+        res.json({ id: item.id, title: item.title, path: paths(db)(item.id) });
+        return;
+      }
+    }
+    res.json(resolveNamedItem(db, reference));
+  });
   routes.use(plannerReads(db));
   routes.use(changeRoutes(db));
   routes.get("/describe", (_req, res) =>
@@ -49,10 +70,11 @@ export function agentRoutes(
       reads: [
         "/workspace?scope=active|inbox&limit=50&offset=0",
         "/items/:id",
+        "/items/resolve?name=TITLE_OR_PATH",
         "/records?scope=active|inbox|home|trash&q=&item=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=30&offset=0",
         "/records/:id",
         "/search?q=&type=item|record|all&scope=active|history|trash&offset=0",
-        "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID",
+        "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID&full=true",
         "/context/:id?limit=25&offset=0&depth=4",
         "/overview.md?days=7|30&item=UUID",
         "/documents/:name",

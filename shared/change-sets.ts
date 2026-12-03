@@ -203,7 +203,7 @@ export const editableKeys = (action: AgentAction): readonly EditKey[] => {
     case "move":
       return ["parentId", "attention", "beforeId", "order"];
     case "recordCreate":
-      return [...recordEditable, "links"];
+      return [...recordEditable];
     case "recordUpdate":
       return recordEditable.filter((key) => key in action.fields);
     case "recordLink":

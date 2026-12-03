@@ -30,7 +30,7 @@ planner record show RECORD_UUID --json
 planner record list --scope home --json
 planner capture '新的观察，稍后整理'
 planner capture '下次回顾时核对这段记录' --remind-on-home
-planner record add '完成对照组复核' --link PROJECT_UUID
+planner record add '完成对照组复核' --link '科研 / 项目名称'
 planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 ```
 
@@ -81,7 +81,7 @@ planner changes apply FILE_UUID --file selection.json --json
 
 ## 周回顾
 
-`planner review --from YYYY-MM-DD --to YYYY-MM-DD --json` 提供该时段的结束事项和记录。先读全工作区，再按项目补查，具体写法见 [外部 Agent 的周报约定](../cli/agent-workspace/AGENTS.md#写周报)。
+`planner review --from YYYY-MM-DD --to YYYY-MM-DD --full --json` 一次读出指定期间的完整原文、实际结束事项和当前安排。省略 `--item` 可纳入未关联项目的记录。 [外部 Agent 的周报约定](../cli/agent-workspace/AGENTS.md#写周报)
 
 ## 宿主机 Unix socket
 

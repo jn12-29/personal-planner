@@ -7,7 +7,7 @@ import { validDate } from "../shared/dates.ts";
 import { agentActivity } from "./agent-activity.ts";
 import { PlannerError, reject } from "./errors.ts";
 import { integer } from "./http-json.ts";
-import { details, review, search } from "./queries.ts";
+import { details, paths, review, search } from "./queries.ts";
 import { getRecord, recordPage } from "./records.ts";
 import { workspaceContext } from "./workspace-context.ts";
 import { descendants, getItem } from "./db.ts";
@@ -91,17 +91,29 @@ export function plannerReads(db: DatabaseSync) {
     const limit = integer(req.query.limit, 30);
     if (!itemId.success || limit < 1 || limit > 100)
       reject("BAD_QUERY", "记录范围或分页参数无效。");
-    res.json(
-      recordPage(db, {
-        bodyLimit: 1200,
-        scope: scope.data,
-        query: query.trim(),
-        itemId: itemId.data,
-        ...dateRange(req.query),
-        limit,
-        offset: integer(req.query.offset),
-      }),
+    const journal = req.query.date === "occurrence";
+    const page = recordPage(db, {
+      bodyLimit: 1200,
+      scope: scope.data,
+      query: query.trim(),
+      itemId: itemId.data,
+      dateField: journal ? "occurrence" : undefined,
+      ...dateRange(req.query),
+      limit,
+      offset: integer(req.query.offset),
+    });
+    if (!journal) {
+      res.json(page);
+      return;
+    }
+    const linkedIds = new Set(
+      page.rows.flatMap((record) => record.links.map(({ itemId }) => itemId)),
     );
+    const path = paths(db);
+    res.json({
+      ...page,
+      linkPaths: Object.fromEntries([...linkedIds].map((id) => [id, path(id)])),
+    });
   });
   router.get("/search", (req, res) => {
     const scope = req.query.scope ?? "active";
@@ -142,7 +154,14 @@ export function plannerReads(db: DatabaseSync) {
     if (![7, 30].includes(days)) reject("BAD_QUERY", "时间范围无效。");
     const { from, to } = dateRange(req.query);
     const itemId = idSchema.optional().safeParse(req.query.item);
+    const full = req.query.full === "true";
+    if (
+      full &&
+      (req.query.offset !== undefined || req.query.limit !== undefined)
+    )
+      reject("BAD_QUERY", "完整回顾一次返回整个范围。");
     const extended =
+      full ||
       from ||
       to ||
       itemId.data ||
@@ -160,8 +179,9 @@ export function plannerReads(db: DatabaseSync) {
               from,
               to,
               itemId: itemId.data,
-              limit,
+              limit: full ? undefined : limit,
               offset: integer(req.query.offset),
+              full,
             }
           : {},
       ),

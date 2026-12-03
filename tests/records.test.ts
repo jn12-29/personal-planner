@@ -48,7 +48,13 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   const original =
     "  原始记录 + 过滤符号 %\n\n```js\nconst result = 1;\n```\n" +
     "原文".repeat(1_000);
-  send({ kind: "recordCreate", id, body: original, occurredOn: "2026-12-01" });
+  send({
+    kind: "recordCreate",
+    id,
+    body: original,
+    occurredOn: "2026-12-01",
+    triaged: false,
+  });
   assert.equal(getRecord(db, id)?.body, original);
   assert.equal(getRecord(db, id)?.source, "user");
   assert.equal(

@@ -79,6 +79,7 @@ interface Route {
   item?: string;
   record?: string;
   focus?: string;
+  journalPending?: boolean;
 }
 type Overlay =
   | { kind: "search" | "sync" }
@@ -129,6 +130,7 @@ function readRoute(): Route {
     item: query.get("item") ?? undefined,
     record: query.get("record") ?? undefined,
     focus: query.get("focus") ?? undefined,
+    journalPending: view === "inbox" && query.get("filter") === "pending",
   };
 }
 
@@ -256,6 +258,8 @@ export function App() {
     if (next.item) params.set("item", next.item);
     if (next.record) params.set("record", next.record);
     if (next.focus) params.set("focus", next.focus);
+    if (next.view === "inbox" && next.journalPending)
+      params.set("filter", "pending");
     const query = params.toString();
     const url = location.pathname + (query ? "?" + query : "");
     if (replace) history.replaceState(null, "", url);
@@ -265,7 +269,7 @@ export function App() {
   }
 
   function closeDetail() {
-    navigate({ view: route.view, focus: route.focus }, true);
+    navigate({ ...route, item: undefined, record: undefined }, true);
     requestAnimationFrame(() => {
       if (returnFocus.current?.isConnected)
         returnFocus.current.focus({ preventScroll: true });
@@ -707,7 +711,7 @@ export function App() {
     state.inboxRecords +
     state.pending.filter(
       ({ payload, issue }) =>
-        !issue && payload.kind === "recordCreate" && !payload.triaged,
+        !issue && payload.kind === "recordCreate" && payload.triaged === false,
     ).length;
   const inbox = attentionRows(state.items, "inbox").length + recordCount;
   const sideLinks = (mobileNav: boolean) =>
@@ -752,13 +756,18 @@ export function App() {
         items={state.items}
         today={today}
         row={render}
-        inbox={() => navigate({ view: "inbox" })}
+        inbox={() => navigate({ view: "inbox", journalPending: true })}
         later={preferences.later}
         setLater={(later) => setPreferences((value) => ({ ...value, later }))}
         inboxOnly={route.view === "inbox"}
+        journalPending={!!route.journalPending}
+        setJournalPending={(journalPending) =>
+          navigate({ ...route, journalPending }, true)
+        }
         recordCount={recordCount}
         timezone={timeZone}
         openRecord={openRecord}
+        openItem={openItemId}
       />
     );
   else if (route.view === "tree")
@@ -816,7 +825,7 @@ export function App() {
         revision={state.revision}
         row={render}
         back={() => navigate({ view: "history" })}
-        inbox={() => navigate({ view: "inbox" })}
+        inbox={() => navigate({ view: "inbox", journalPending: true })}
         openRecord={openRecord}
         items={state.items}
         timezone={timeZone}

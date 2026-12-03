@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Item } from "../../shared/model.ts";
 
 export type ItemChoice = Pick<Item, "id" | "title" | "parentId">;
@@ -27,6 +27,7 @@ export function BranchFilter({
   clearLabel = "清除事项范围",
   initiallyOpen = false,
   onOpen,
+  icon,
 }: {
   items: ReadonlyMap<string, ItemChoice>;
   value: string;
@@ -36,6 +37,7 @@ export function BranchFilter({
   clearLabel?: string | null;
   initiallyOpen?: boolean;
   onOpen?: () => void;
+  icon?: ReactNode;
 }) {
   const id = useId();
   const [open, setOpen] = useState(initiallyOpen);
@@ -71,6 +73,7 @@ export function BranchFilter({
           setOpen(!open);
         }}
       >
+        {icon}
         {selected
           ? title(selected)
           : value && label

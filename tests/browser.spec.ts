@@ -88,6 +88,10 @@ const nav = (page: Page, name: string) =>
     .getByRole("navigation")
     .getByRole("button", { name, exact: true })
     .filter({ visible: true });
+const journalPending = (page: Page) =>
+  page
+    .getByRole("group", { name: "随想记视图" })
+    .getByRole("button", { name: "待整理", exact: true });
 async function dragPointer(
   page: Page,
   from: Locator,
@@ -188,10 +192,14 @@ test.describe("Personal Agent", () => {
   test("AG04 — automatic organization appears in the browser and a person can undo it", async ({
     page,
     host,
+    isMobile,
   }, testInfo) => {
+    const activate = (target: Locator) =>
+      isMobile ? target.tap() : target.click();
     await ready(page, host.origin);
     await capture(page, "想想周末安排");
-    await nav(page, "随想记").click();
+    await activate(nav(page, "随想记"));
+    await activate(journalPending(page));
     await expect(row(page, "想想周末安排")).toBeVisible();
     const snapshot = async () =>
       (await page.request.get(host.origin + "/api/bootstrap")).json();
@@ -241,7 +249,8 @@ test.describe("Personal Agent", () => {
     await expect(
       page.locator(".agent-activity").getByText("已撤销", { exact: true }),
     ).toBeVisible();
-    await nav(page, "随想记").click();
+    await activate(nav(page, "随想记"));
+    await activate(journalPending(page));
     await expect(row(page, "想想周末安排")).toBeVisible();
     await page.reload();
     await expect(row(page, "想想周末安排")).toBeVisible();
@@ -276,7 +285,7 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   await expect(
     page.getByRole("button", { name: /2 项.*待整理/ }),
   ).toBeVisible();
-  await nav(page, "随想记").click();
+  await page.getByRole("button", { name: /2 项.*待整理/ }).click();
   await expect(row(page, "中文 IME")).toBeVisible();
   await detail(page, "中文 IME");
   await expect(
@@ -338,6 +347,7 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   await expect(row(page, "保留的中文标题")).toHaveCount(0);
   await page.reload();
   await nav(page, "随想记").click();
+  await journalPending(page).click();
   await expect(row(page, "保留的中文标题")).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -519,7 +529,7 @@ test("A17 A18 — durable offline outbox, reload, reconnection and conflict reso
   await expect(
     page.getByRole("button", { name: /1 项.*待整理/ }),
   ).toBeVisible();
-  await nav(page, "随想记").click();
+  await page.getByRole("button", { name: /1 项.*待整理/ }).click();
   await expect(row(page, "Existing")).toBeVisible();
   await expect
     .poll(async () =>
@@ -531,7 +541,8 @@ test("A17 A18 — durable offline outbox, reload, reconnection and conflict reso
 
   const api = "**/api/**";
   await page.route(api, (route) => route.abort("internetdisconnected"));
-  await capture(page, "Away");
+  await page.getByRole("button", { name: "添加到待整理事项" }).click();
+  await capture(page, "Away", "添加到待整理");
   await expect(
     page.getByText("暂时无法连接。未同步的修改已保存在此设备。"),
   ).toBeVisible();
@@ -698,6 +709,7 @@ test("A07 A09 — cross-group drag and explicit selection, ordering and membersh
     )
     .toBe("next");
   await activate(nav(page, "随想记"));
+  await activate(journalPending(page));
   await activate(row(page, "First capture").locator("summary").first());
   await activate(
     row(page, "First capture").getByRole("button", {
@@ -715,7 +727,7 @@ test("A07 A09 — cross-group drag and explicit selection, ordering and membersh
   await activate(second);
   await expect(page.getByText("已选 2 项", { exact: true })).toBeVisible();
   await page.getByLabel("批量安排").selectOption("later");
-  await expect(page.getByText("暂无待整理事项。新想法随时记。")).toBeVisible();
+  await expect(page.getByText("暂无待整理事项。")).toBeVisible();
   const later = await (
     await page.request.get(host.origin + "/api/bootstrap")
   ).json();
@@ -736,6 +748,7 @@ test("A11 A13 D01 — set recurrence from details, complete, verify successor, b
   await ready(page, host.origin);
   await capture(page, "Weekly check");
   await nav(page, "随想记").click();
+  await journalPending(page).click();
   await detail(page, "Weekly check");
   const panel = page.getByRole("complementary", { name: "事项详情" });
   await panel.getByLabel("添加日期").selectOption("plannedDate");
@@ -964,10 +977,7 @@ test.describe("large fixture", () => {
             observer.observe(document, { childList: true, subtree: true });
           };
           track(".section [data-row]", "plan-first-content");
-          track(
-            ".record-list:has(.record-filters) .record-row",
-            "records-first-content",
-          );
+          track(".journal-entry", "records-first-content");
         });
         const firstMark = async (name: string) =>
           (
@@ -993,23 +1003,20 @@ test.describe("large fixture", () => {
         ).toBeVisible();
         first.push(await firstMark("plan-first-content"));
         planBytes.push((await (await planResponse).body()).byteLength);
-        await activate(nav(sample, "随想记"));
-        const recordsTab = sample
-          .getByRole("group", { name: "随想记视图" })
-          .getByRole("button", { name: "记录", exact: true });
-        await recordsTab.evaluate((el) =>
+        const journalTab = nav(sample, "随想记");
+        await journalTab.evaluate((el) =>
           el.addEventListener("click", () => performance.mark("records-open"), {
             once: true,
           }),
         );
-        await activate(recordsTab);
-        await expect(sample.locator(".record-row").first()).toBeVisible();
+        await activate(journalTab);
+        await expect(sample.locator(".journal-entry").first()).toBeVisible();
         const shown = await firstMark("records-first-content");
         recordFirst.push(shown - (await firstMark("records-open")));
         expect(snapshots).toEqual(["plan"]);
-        expect(await sample.locator(".record-row").count()).toBeLessThanOrEqual(
-          25,
-        );
+        expect(
+          await sample.locator(".journal-entry").count(),
+        ).toBeLessThanOrEqual(25);
         const requestStart = performance.now();
         const health = await sample.request.get(host.origin + "/api/health");
         expect(health.ok()).toBeTruthy();
@@ -1130,20 +1137,18 @@ test.describe("large fixture", () => {
       performanceBudgetMs(100),
     );
     await activate(nav(page, "随想记"));
-    await activate(
-      page
-        .getByRole("group", { name: "随想记视图" })
-        .getByRole("button", { name: "记录", exact: true }),
-    );
-    await expect(page.locator(".record-title").first()).toHaveText(
-      "基准记录 0",
-    );
-    await activate(page.getByRole("button", { name: "下一页" }));
-    await expect(page.locator(".record-title").first()).toHaveText(
-      "基准记录 25",
-    );
-    await page.getByRole("textbox", { name: "关键词" }).fill("末尾核验 50% +");
-    await expect(page.locator(".record-excerpt").first()).toContainText(
+    const entries = page.locator(".journal-entry");
+    await expect(entries).toHaveCount(25);
+    await expect(entries.first()).toContainText("基准记录 0");
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await expect(entries.nth(25)).toContainText("基准记录 25");
+    await expect(entries.first()).toContainText("基准记录 0");
+    await page
+      .getByRole("searchbox", { name: "关键词" })
+      .fill("末尾核验 50% +");
+    await expect(entries.nth(1)).toContainText("基准记录 10");
+    await activate(entries.first().getByRole("button", { name: "展开全文" }));
+    await expect(entries.first().locator(".journal-body")).toContainText(
       "末尾核验 50% +",
     );
   });
@@ -1407,7 +1412,10 @@ test("D04 — stale browser outbox survives a workspace replacement and asks bef
 test("T01 T03 T06 T11 — capture a record offline, reload, organize and find the original", async ({
   page,
   host,
+  isMobile,
 }, testInfo) => {
+  const activate = (target: Locator) =>
+    isMobile ? target.tap() : target.click();
   await ready(page, host.origin);
   const original =
     "实验原文 + 50%\n\n保留这个假设，不一定要安排。\n\n```text\nresult=42\n```";
@@ -1420,12 +1428,12 @@ test("T01 T03 T06 T11 — capture a record offline, reload, organize and find th
   await input.press("Enter");
   await expect(input).toHaveValue("");
   await page.reload();
-  await nav(page, "随想记").click();
+  await activate(nav(page, "随想记"));
   await expect(
-    page.getByRole("button", { name: /实验原文 \+ 50%/ }),
+    page.getByRole("button", { name: /查看记录详情 实验原文 \+ 50%/ }),
   ).toBeVisible();
   await page.unroute(block);
-  await page.getByRole("button", { name: "重试连接" }).click();
+  await activate(page.getByRole("button", { name: "重试连接" }));
   const records = async () =>
     (await page.request.get(host.origin + "/api/records")).json();
   await expect.poll(async () => (await records()).rows[0]?.body).toBe(original);
@@ -1434,18 +1442,20 @@ test("T01 T03 T06 T11 — capture a record offline, reload, organize and find th
     (await (await page.request.get(host.origin + "/api/bootstrap")).json())
       .items.length;
   expect(await itemCount()).toBe(0);
-  await page.getByRole("button", { name: /实验原文 \+ 50%/ }).click();
+  await activate(
+    page.getByRole("button", { name: /查看记录详情 实验原文 \+ 50%/ }),
+  );
   const drawer = page.getByRole("complementary", { name: "记录详情" });
   await expect(drawer.getByText("result=42")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("record-detail.png"),
     animations: "disabled",
   });
-  await drawer.getByRole("button", { name: "拆成事项" }).click();
+  await activate(drawer.getByRole("button", { name: "拆成事项" }));
   await drawer
     .getByRole("textbox", { name: "事项标题（每行一项）" })
     .fill("核对实验数值\n记录拟合方式");
-  await drawer.getByRole("button", { name: "创建并关联" }).click();
+  await activate(drawer.getByRole("button", { name: "创建并关联" }));
   await expect.poll(itemCount).toBe(2);
   const saved = await (
     await page.request.get(host.origin + "/api/records/" + id)
@@ -1456,19 +1466,26 @@ test("T01 T03 T06 T11 — capture a record offline, reload, organize and find th
     "source",
     "source",
   ]);
-  await drawer.getByRole("button", { name: "关闭记录" }).click();
-  await page.keyboard.press("Control+k");
+  await activate(drawer.getByRole("button", { name: "关闭记录" }));
+  await activate(page.getByRole("button", { name: "搜索", exact: true }));
   await page
     .getByRole("textbox", { name: "搜索", exact: true })
     .fill("result=42");
-  await page.getByRole("button", { name: /实验原文 \+ 50%/ }).click();
+  await activate(
+    page
+      .getByRole("dialog", { name: "搜索事项" })
+      .getByRole("button", { name: /实验原文 \+ 50%/ }),
+  );
   await expect(drawer.getByText("result=42")).toBeVisible();
 });
 
 test("A03 — record reminders can be opted into and cleared from home", async ({
   page,
   host,
+  isMobile,
 }) => {
+  const activate = (target: Locator) =>
+    isMobile ? target.tap() : target.click();
   await ready(page, host.origin);
   const input = page.getByRole("textbox", { name: "快速记录" });
   const reminders = page.getByRole("region", { name: "随想提醒" });
@@ -1478,8 +1495,12 @@ test("A03 — record reminders can be opted into and cleared from home", async (
     (await page.request.get(host.origin + "/api/records?scope=home")).json();
 
   await input.fill("开启提醒的记录");
-  await page.getByRole("checkbox", { name: "在首页提醒" }).check();
-  await page.getByRole("button", { name: "仅记录" }).click();
+  await activate(
+    page
+      .locator("label.record-reminder-choice")
+      .filter({ hasText: "在首页提醒" }),
+  );
+  await activate(page.getByRole("button", { name: "记录", exact: true }));
   const reminder = reminders.getByRole("button", { name: /开启提醒的记录/ });
   await expect(reminder).toBeVisible();
   await expect.poll(async () => (await saved()).total).toBe(1);
@@ -1489,11 +1510,23 @@ test("A03 — record reminders can be opted into and cleared from home", async (
     page.getByRole("checkbox", { name: "在首页提醒" }),
   ).not.toBeChecked();
   await input.press("Enter");
-  await nav(page, "随想记").click();
+  await input.fill("需要整理的随想");
+  await activate(page.getByRole("button", { name: "记为待整理", exact: true }));
+  await activate(nav(page, "随想记"));
+  const view = page.getByRole("group", { name: "随想记视图" });
+  const all = view.getByRole("button", { name: "全部记录" });
+  const inbox = view.getByRole("button", { name: "待整理", exact: true });
   const ordinary = page
-    .getByRole("region", { name: "待整理记录" })
-    .getByRole("button", { name: /普通的随想记录/ });
+    .locator(".journal-entry")
+    .filter({ hasText: "普通的随想记录" });
   await expect(ordinary).toBeVisible();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await activate(inbox);
+  await expect(ordinary).toHaveCount(0);
+  const flagged = page
+    .locator(".journal-entry")
+    .filter({ hasText: "需要整理的随想" });
+  await expect(flagged).toBeVisible();
   const recordSection = page.getByRole("button", {
     name: "待整理记录 1",
     exact: true,
@@ -1502,36 +1535,135 @@ test("A03 — record reminders can be opted into and cleared from home", async (
     name: "待整理事项 0",
     exact: true,
   });
-  await recordSection.click();
+  await activate(recordSection);
   await expect(recordSection).toHaveAttribute("aria-expanded", "false");
-  await expect(ordinary).toBeHidden();
+  await expect(flagged).toBeHidden();
   await expect(itemSection).toHaveAttribute("aria-expanded", "true");
   await page.reload();
+  await activate(inbox);
   await expect(recordSection).toHaveAttribute("aria-expanded", "false");
-  await recordSection.click();
+  await activate(recordSection);
   await expect(recordSection).toHaveAttribute("aria-expanded", "true");
-  await ordinary.click();
+  await activate(all);
+  await activate(ordinary.getByRole("button", { name: /查看记录详情/ }));
   await expect(toggle).not.toBeChecked();
-  await toggle.click();
+  await activate(toggle);
   await expect(toggle).toBeChecked();
   await expect.poll(async () => (await saved()).total).toBe(2);
-  await drawer.getByRole("button", { name: "关闭记录" }).click();
+  await activate(drawer.getByRole("button", { name: "关闭记录" }));
   await expect(ordinary).toContainText("首页提醒");
-  await nav(page, "规划").click();
+  await activate(nav(page, "规划"));
   await expect(
     reminders.getByRole("button", { name: /普通的随想记录/ }),
   ).toBeVisible();
-  await reminder.click();
+  await activate(reminder);
   await expect(toggle).toBeChecked();
-  await toggle.click();
+  await activate(toggle);
   await expect(toggle).not.toBeChecked();
   await expect.poll(async () => (await saved()).total).toBe(1);
-  await drawer.getByRole("button", { name: "关闭记录" }).click();
+  await activate(drawer.getByRole("button", { name: "关闭记录" }));
   await page.reload();
   await expect(
     reminders.getByRole("button", { name: /普通的随想记录/ }),
   ).toBeVisible();
   await expect(reminder).toHaveCount(0);
+});
+
+test("journal — capture, expand and edit a backdated Markdown entry in place", async ({
+  page,
+  host,
+  isMobile,
+}) => {
+  const s = scenario(openDatabase(join(host.dataDir, "planner.sqlite")));
+  s.send({ kind: "settings", timezone: "Asia/Shanghai" });
+  const area = s.create("科研项目");
+  const project = s.create("缓存实验", { parentId: area });
+  s.db.close();
+  const activate = (target: Locator) =>
+    isMobile ? target.tap() : target.click();
+  await ready(page, host.origin);
+  await activate(nav(page, "随想记"));
+  const composer = page.locator(".journal-editor").first();
+  const input = composer.getByRole("textbox", { name: "快速记录" });
+  const date = "2026-11-30";
+  const original =
+    "**实验结论**\n\n" +
+    "每轮使用相同的固定输入。\n\n".repeat(85) +
+    "原始记录尾部";
+  await input.fill(original);
+  await activate(
+    composer.getByRole("button", { name: "关联项目", exact: true }),
+  );
+  await composer
+    .getByRole("searchbox", { name: "筛选事项范围" })
+    .fill("缓存实验");
+  await activate(
+    composer.getByRole("button", { name: "科研项目 / 缓存实验", exact: true }),
+  );
+  await activate(composer.getByText("日期与选项", { exact: true }));
+  await composer.getByLabel("发生日期").fill(date);
+  await activate(composer.getByRole("button", { name: "记录", exact: true }));
+  const stored = async () =>
+    (await (await page.request.get(host.origin + "/api/records")).json())
+      .rows[0];
+  await expect.poll(stored).toMatchObject({
+    occurredOn: date,
+    links: [{ itemId: project, role: "related" }],
+    triaged: true,
+  });
+  const entry = page.locator(".journal-entry").filter({ hasText: "实验结论" });
+  await expect(entry.locator("strong")).toHaveText("实验结论");
+  await expect(
+    entry.getByRole("button", { name: "科研项目 / 缓存实验", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "11月30日", exact: true }),
+  ).toBeVisible();
+  await expect(entry.getByText("原始记录尾部", { exact: true })).toHaveCount(0);
+  await activate(entry.getByRole("button", { name: "展开全文" }));
+  await expect(entry.getByText("原始记录尾部", { exact: true })).toBeVisible();
+  await activate(entry.getByRole("button", { name: /^编辑记录/ }));
+  const edit = entry.locator(".journal-editor");
+  await expect(edit.getByRole("textbox", { name: "编辑记录正文" })).toHaveValue(
+    original,
+  );
+  const updated = original + "\n\n复核通过。";
+  await edit.getByRole("textbox", { name: "编辑记录正文" }).fill(updated);
+  await activate(
+    edit.getByRole("button", { name: "移除关联 科研项目 / 缓存实验" }),
+  );
+  await activate(edit.getByText(date, { exact: true }));
+  await edit.getByLabel("发生日期").fill("2026-12-01");
+  await activate(
+    edit
+      .locator("label.record-reminder-choice")
+      .filter({ hasText: /^待整理$/ }),
+  );
+  await activate(edit.getByRole("button", { name: "保存", exact: true }));
+  await expect(
+    page.getByRole("complementary", { name: "记录详情" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "12月1日", exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(stored)
+    .toMatchObject({ occurredOn: "2026-12-01", links: [], triaged: false });
+  const current = await stored();
+  const detail = await (
+    await page.request.get(host.origin + "/api/records/" + current.id)
+  ).json();
+  expect(detail.body).toBe(updated);
+  await activate(
+    page
+      .getByRole("group", { name: "随想记视图" })
+      .getByRole("button", { name: "待整理", exact: true }),
+  );
+  await expect(entry).toBeVisible();
+  await page.screenshot({
+    path: "test-results/journal-" + (isMobile ? "mobile" : "desktop") + ".png",
+    animations: "disabled",
+  });
 });
 
 test("record dates — month and day folds persist independently", async ({
@@ -1548,7 +1680,7 @@ test("record dates — month and day folds persist independently", async ({
     ["十一月最后的记录", "2026-11-30T15:30:00Z"],
   ]) {
     send(
-      { kind: "recordCreate", id: randomUUID(), body },
+      { kind: "recordCreate", id: randomUUID(), body, triaged: false },
       { now: new Date(at) },
     );
   }
@@ -1563,8 +1695,12 @@ test("record dates — month and day folds persist independently", async ({
   });
   const first = page.getByRole("button", { name: "12月1日", exact: true });
   const later = page.getByRole("button", { name: "12月2日", exact: true });
-  const note = page.getByRole("button", { name: /跨月后的记录/ });
-  const novemberNote = page.getByRole("button", { name: /十一月最后的记录/ });
+  const note = page
+    .locator(".journal-body")
+    .getByText("跨月后的记录", { exact: true });
+  const novemberNote = page
+    .locator(".journal-body")
+    .getByText("十一月最后的记录", { exact: true });
   await expect(note).toBeVisible();
   await activate(first);
   await expect(note).toBeHidden();
@@ -1580,7 +1716,7 @@ test("record dates — month and day folds persist independently", async ({
   await activate(
     page
       .getByRole("group", { name: "随想记视图" })
-      .getByRole("button", { name: "记录", exact: true }),
+      .getByRole("button", { name: "待整理", exact: true }),
   );
   await expect(note).toBeVisible();
   await activate(december);

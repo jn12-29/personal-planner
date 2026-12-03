@@ -15,7 +15,11 @@ import {
 import { getItem, head } from "./db.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
 import { deterministicId } from "./identity.ts";
-import { paths } from "./queries.ts";
+import {
+  paths,
+  rejectAmbiguousReference,
+  resolveNamedItem,
+} from "./queries.ts";
 import { getRecord } from "./records.ts";
 
 type TargetType = "item" | "record";
@@ -100,70 +104,27 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
       read(type, reference.id);
       return { id: reference.id };
     }
-    const name = reference.normalize("NFC");
-    let candidates: NonNullable<PlannerError["details"]["candidates"]>;
     if (type === "item") {
-      db.function("planner_intent_name", { deterministic: true }, (value) =>
-        String(value).normalize("NFC"),
-      );
-      const scope = restore
-        ? "(deleted_at IS NOT NULL OR lifecycle IN ('done','cancelled'))"
-        : "deleted_at IS NULL";
       trail ??= paths(db);
-      const parentPath = trail;
-      candidates = db
-        .prepare(
-          "SELECT id,title,parent_id FROM items WHERE " +
-            scope +
-            " AND (planner_intent_name(title) = ? OR " +
-            "substr(?, -length(planner_intent_name(title)) - 3) = ' / ' || planner_intent_name(title)) ORDER BY id",
-        )
-        .all(name, name)
-        .map(({ id, title, parent_id }) => {
-          const parent = parentPath(
-            parent_id === null ? null : String(parent_id),
-          );
-          return {
-            id: String(id),
-            title: String(title),
-            path: parent ? parent + " / " + title : String(title),
-          };
-        })
-        .filter(
-          ({ title, path }) =>
-            title.normalize("NFC") === name || path.normalize("NFC") === name,
-        );
-    } else {
-      db.function("planner_intent_heading", { deterministic: true }, (value) =>
-        recordHeading(String(value)).normalize("NFC"),
-      );
-      candidates = db
-        .prepare(
-          "SELECT id,created_at FROM records WHERE deleted_at IS " +
-            (restore ? "NOT NULL" : "NULL") +
-            " AND planner_intent_heading(body) = ? ORDER BY created_at DESC, id",
-        )
-        .all(name)
-        .map(({ id, created_at }) => ({
-          id: String(id),
-          title: reference,
-          createdAt: String(created_at),
-        }));
+      return { id: resolveNamedItem(db, reference, restore, trail).id };
     }
-    if (candidates.length === 1) return { id: candidates[0].id };
-    if (candidates.length === 0)
-      reject(
-        "TARGET_NOT_FOUND",
-        "找不到与「" + reference + "」完全匹配的对象。",
-      );
-    reject(
-      "AMBIGUOUS_TARGET",
-      "「" + reference + "」匹配多个对象，请指定完整路径或候选 ID。",
-      {
-        candidates: candidates.slice(0, 20),
-        count: candidates.length,
-      },
+    db.function("planner_intent_heading", { deterministic: true }, (value) =>
+      recordHeading(String(value)).normalize("NFC"),
     );
+    const candidates = db
+      .prepare(
+        "SELECT id,created_at FROM records WHERE deleted_at IS " +
+          (restore ? "NOT NULL" : "NULL") +
+          " AND planner_intent_heading(body) = ? ORDER BY created_at DESC, id",
+      )
+      .all(reference.normalize("NFC"))
+      .map(({ id, created_at }) => ({
+        id: String(id),
+        title: reference,
+        createdAt: String(created_at),
+      }));
+    if (candidates.length === 1) return { id: candidates[0].id };
+    rejectAmbiguousReference(reference, candidates);
   }
 
   function sources(list: NamedSource[]) {

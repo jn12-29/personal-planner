@@ -14,7 +14,7 @@ import { localDay } from "../../shared/dates.ts";
 import { Modal, Segmented } from "./primitives.tsx";
 import { useResource } from "../resource.ts";
 import { useWorkspace, workspace, type Pending } from "../workspace.ts";
-import { BranchFilter } from "./branch-filter.tsx";
+import { BranchFilter, choicePath } from "./branch-filter.tsx";
 
 export function SearchPanel({
   close,
@@ -413,6 +413,46 @@ export function SyncPanel({
   focus: (id: string) => void;
 }) {
   const [discard, setDiscard] = useState<string | null>(null);
+  const { items } = useWorkspace();
+
+  function describeRecordFields(
+    fields: Extract<Payload, { kind: "recordUpdate" }>["fields"],
+  ) {
+    return [
+      fields.body,
+      fields.occurredOn === undefined
+        ? undefined
+        : "发生日期 " + (fields.occurredOn ?? "未设置"),
+      fields.triaged === undefined
+        ? undefined
+        : fields.triaged
+          ? "已整理"
+          : "待整理",
+      fields.remindOnHome === undefined
+        ? undefined
+        : fields.remindOnHome
+          ? "首页提醒已开启"
+          : "首页提醒已关闭",
+      fields.links === undefined
+        ? undefined
+        : fields.links.length
+          ? "关联事项 " +
+            fields.links
+              .map(({ itemId, role }) => {
+                const item = items.get(itemId);
+                return (
+                  (item ? choicePath(item, items) : itemId) +
+                  "（" +
+                  (role === "related" ? "相关" : "来源") +
+                  "）"
+                );
+              })
+              .join("、")
+          : "无关联事项",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
 
   return (
     <Modal title="本机待同步" close={close}>
@@ -433,13 +473,9 @@ export function SyncPanel({
                 <div>
                   <dl>
                     <dt>本机内容</dt>
-                    <dd>{text}</dd>
+                    <dd>{describeRecordFields(payload.fields)}</dd>
                     <dt>服务器内容</dt>
-                    <dd>
-                      {Object.values(issue.recordConflict.fields)
-                        .map(String)
-                        .join("\n")}
-                    </dd>
+                    <dd>{describeRecordFields(issue.recordConflict.fields)}</dd>
                   </dl>
                   <button
                     className="button primary"

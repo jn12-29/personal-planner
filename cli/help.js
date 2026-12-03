@@ -40,8 +40,8 @@ const topics = {
     "Preserve the original text as a record awaiting clarification. --remind-on-home also shows it on the home page.",
   ],
   "record add": [
-    "planner record add <text> [--link UUID] [--date YYYY-MM-DD] [--remind-on-home]  |  planner record add --stdin [--link UUID] [--remind-on-home]",
-    "Keep the original as a clarified record. --date is the occurrence date, distinct from when it was recorded.",
+    "planner record add <text>|--stdin [--link TITLE_OR_PATH_OR_UUID] [--date YYYY-MM-DD] [--remind-on-home]",
+    "Save a journal entry. --link accepts an exact item title, a full path such as 'Research / Cache Experiments', or a UUID. Ambiguous matches return candidate paths and IDs. --date sets when the work happened.",
   ],
   "record list": [
     "planner record list [--scope active|inbox|home|trash] [--item UUID] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--offset N]",
@@ -72,10 +72,10 @@ const topics = {
     "Search titles, paths, notes and record content. Use the returned UUID to distinguish items with the same title.",
   ],
   review: [
-    "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] [--limit N] [--offset N] --json",
-    `Read outcomes and original records for an inclusive date range in the workspace time zone. Follow nextOffset until null.
+    "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] [--full | --limit N --offset N] --json",
+    `Read outcomes and records for an inclusive date range in the workspace time zone. --full returns all original bodies, actual outcomes, and current and upcoming items in one response. Follow nextOffset in paged mode.
 
-For a weekly report, specify both dates and start without --item to include unlinked notes. Records use the occurrence date when set, and the entry date otherwise. Open truncated notes with planner record show ID. See the guide created by planner agent init for writing and saving a report.`,
+For a weekly report, specify both dates with --full and start without --item to include unlinked notes. Records use the occurrence date when set, and the entry date otherwise.`,
   ],
   activity: [
     "planner activity [--offset N] --json",

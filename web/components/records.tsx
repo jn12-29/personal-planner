@@ -15,23 +15,20 @@ import type { PlannerRecord, RecordScope } from "../../shared/records.ts";
 import { useResource } from "../resource.ts";
 import { pathText } from "../selectors.ts";
 import { useWorkspace, workspace, type Pending } from "../workspace.ts";
-import {
-  Capture,
-  Confirm,
-  Empty,
-  SectionToggle,
-  Segmented,
-} from "./primitives.tsx";
-import { BranchFilter } from "./branch-filter.tsx";
+import { Capture, Confirm, Empty, SectionToggle } from "./primitives.tsx";
 
-type RecordPage = {
-  rows: (PlannerRecord & { excerpt?: string })[];
+export type RecordPreview = PlannerRecord & {
+  excerpt?: string;
+  truncated?: boolean;
+};
+export type RecordPage = {
+  rows: RecordPreview[];
   total: number;
   nextOffset: number | null;
 };
 export const recordDatePreferencesKey = "xu-record-date-folds";
 
-function RecordDateGroups({
+export function RecordDateGroups({
   days,
   scope,
   renderRows,
@@ -107,15 +104,15 @@ type RecordDetails = PlannerRecord & {
   }[];
 };
 
-function pendingRecord(entry: Pending): RecordPage["rows"][number] | undefined {
+export function pendingRecord(entry: Pending): RecordPreview | undefined {
   const value = entry.payload;
-  if (value.kind !== "recordCreate") return;
+  if (entry.issue || value.kind !== "recordCreate") return;
   const at = new Date(entry.queuedAt).toISOString();
   return {
     id: value.id,
     body: value.body,
     occurredOn: value.occurredOn ?? null,
-    triaged: value.triaged ?? false,
+    triaged: value.triaged ?? true,
     remindOnHome: value.remindOnHome ?? false,
     source: "user",
     refs: value.refs ?? [],
@@ -128,11 +125,26 @@ function pendingRecord(entry: Pending): RecordPage["rows"][number] | undefined {
   };
 }
 
-function localEdit(record: RecordPage["rows"][number], pending: Pending[]) {
+export function localEdit(record: RecordPreview, pending: Pending[]) {
   for (const { payload, issue } of pending) {
     if (issue || !("id" in payload) || payload.id !== record.id) continue;
     if (payload.kind === "recordUpdate")
-      record = { ...record, excerpt: undefined, ...payload.fields };
+      record = {
+        ...record,
+        ...(payload.fields.body !== undefined && {
+          excerpt: undefined,
+          truncated: false,
+        }),
+        ...payload.fields,
+      };
+    if (payload.kind === "recordLink") {
+      const links = record.links.filter(
+        ({ itemId }) => itemId !== payload.itemId,
+      );
+      if (payload.role)
+        links.push({ itemId: payload.itemId, role: payload.role });
+      record = { ...record, links };
+    }
     if (payload.kind === "recordOrganize")
       record = { ...record, triaged: true };
     if (payload.kind === "recordTrash")
@@ -148,23 +160,15 @@ export function Records({
   itemId,
   timezone,
   open,
-  filters = false,
   empty = true,
 }: {
   scope: RecordScope;
   itemId?: string;
   timezone: string;
   open: (id: string) => void;
-  filters?: boolean;
   empty?: boolean;
 }) {
   const state = useWorkspace();
-  const [filter, setFilter] = useState({
-    q: "",
-    from: "",
-    to: "",
-    item: itemId ?? "",
-  });
   const [offset, setOffset] = useState(0);
   const limit = itemId ? 8 : 25;
   const params = new URLSearchParams({
@@ -172,12 +176,10 @@ export function Records({
     offset: String(offset),
     limit: String(limit),
   });
-  for (const [key, value] of Object.entries(filter))
-    if (value) params.set(key, value);
+  if (itemId) params.set("item", itemId);
   const resource = useResource<RecordPage>(
     "/records?" + params,
     state.revision,
-    filter.q ? 140 : 0,
   );
   const fromServer = resource.data?.rows ?? [];
   const drafts = offset
@@ -187,8 +189,7 @@ export function Records({
         .filter((record) => !fromServer.some((row) => row.id === record.id))
         .filter(
           (record) =>
-            !filter.item ||
-            record.links.some((link) => link.itemId === filter.item),
+            !itemId || record.links.some((link) => link.itemId === itemId),
         );
   const list = [...drafts, ...fromServer]
     .map((r) => localEdit(r, state.pending))
@@ -202,10 +203,6 @@ export function Records({
   const days = Map.groupBy(list, ({ createdAt }) =>
     localDay(new Date(createdAt), timezone),
   );
-  function change(key: keyof typeof filter, value: string) {
-    setFilter({ ...filter, [key]: value });
-    setOffset(0);
-  }
   const renderRows = (records: RecordPage["rows"]) =>
     records.map((record) => (
       <button
@@ -229,40 +226,6 @@ export function Records({
     ));
   const content = (
     <div className="record-list">
-      {filters && (
-        <div className="record-filters">
-          <label>
-            关键词
-            <input
-              value={filter.q}
-              onChange={(e) => change("q", e.target.value)}
-              placeholder="查找记录…"
-            />
-          </label>
-          <label>
-            录入起日
-            <input
-              type="date"
-              value={filter.from}
-              onChange={(e) => change("from", e.target.value)}
-            />
-          </label>
-          <label>
-            录入止日
-            <input
-              type="date"
-              value={filter.to}
-              onChange={(e) => change("to", e.target.value)}
-            />
-          </label>
-          <BranchFilter
-            items={state.items}
-            onOpen={() => void workspace.loadAll()}
-            value={filter.item}
-            change={(id) => change("item", id)}
-          />
-        </div>
-      )}
       {resource.error && (
         <button type="button" className="button quiet" onClick={resource.retry}>
           无法读取记录，重试
@@ -276,16 +239,12 @@ export function Records({
       {!list.length && resource.data && empty && (
         <Empty>这里暂时没有记录。</Empty>
       )}
-      {scope === "inbox" || filters ? (
-        <RecordDateGroups days={days} scope={scope} renderRows={renderRows} />
-      ) : (
-        [...days].map(([day, records]) => (
-          <section key={day} className="record-day">
-            <h3>{prettyDate(day)}</h3>
-            {renderRows(records)}
-          </section>
-        ))
-      )}
+      {[...days].map(([day, records]) => (
+        <section key={day} className="record-day">
+          <h3>{prettyDate(day)}</h3>
+          {renderRows(records)}
+        </section>
+      ))}
       {(offset > 0 || resource.data?.nextOffset != null) && (
         <div className="pagination">
           <button
@@ -316,43 +275,6 @@ export function Records({
       </div>
       {content}
     </section>
-  );
-}
-
-export function InboxRecords({
-  inboxRecords,
-  inboxItems,
-  timezone,
-  open,
-}: {
-  inboxRecords: ReactNode;
-  inboxItems: ReactNode;
-  timezone: string;
-  open: (id: string) => void;
-}) {
-  const [pane, setPane] = useState<"inbox" | "active">("inbox");
-  return (
-    <>
-      <div className="view-tools">
-        <Segmented
-          name="随想记视图"
-          options={[
-            ["inbox", "待整理"],
-            ["active", "记录"],
-          ]}
-          active={pane}
-          change={setPane}
-        />
-      </div>
-      {pane === "inbox" ? (
-        <>
-          {inboxRecords}
-          {inboxItems}
-        </>
-      ) : (
-        <Records scope="active" timezone={timezone} open={open} filters />
-      )}
-    </>
   );
 }
 
@@ -667,10 +589,10 @@ export function RecordDetail({
                   onClick={async () => {
                     if (
                       await send({
-                        kind: "recordOrganize",
+                        kind: "recordLink",
                         id,
-                        create: [],
-                        links: [{ itemId: item.id, role: "related" }],
+                        itemId: item.id,
+                        role: "related",
                       })
                     )
                       setLink("");
@@ -765,21 +687,19 @@ export function RecordDetail({
                     拆成事项
                   </button>
                 )}
-                {!record.triaged && (
-                  <button
-                    className="button quiet"
-                    onClick={() =>
-                      void send({
-                        kind: "recordOrganize",
-                        id,
-                        create: [],
-                        links: [],
-                      })
-                    }
-                  >
-                    标为已整理
-                  </button>
-                )}
+                <button
+                  className="button quiet"
+                  onClick={() =>
+                    void send({
+                      kind: "recordUpdate",
+                      id,
+                      fields: { triaged: !record.triaged },
+                      base: { triaged: record.triaged },
+                    })
+                  }
+                >
+                  {record.triaged ? "标为待整理" : "标为已整理"}
+                </button>
               </div>
             </section>
           ) : null}

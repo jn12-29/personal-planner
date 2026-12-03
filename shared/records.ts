@@ -12,6 +12,16 @@ export const recordLinkSchema = z.strictObject({
   itemId: id,
   role: z.enum(["related", "source"]),
 });
+export type RecordLink = z.output<typeof recordLinkSchema>;
+const recordLinks = z.array(recordLinkSchema).max(100);
+
+export function sameRecordLinks(left: RecordLink[], right: RecordLink[]) {
+  const key = ({ itemId, role }: RecordLink) => itemId + ":" + role;
+  return (
+    left.length === right.length &&
+    left.map(key).sort().join() === right.map(key).sort().join()
+  );
+}
 export const recordSourceSchema = z.strictObject({
   type: z.enum(["item", "record"]),
   id,
@@ -25,6 +35,7 @@ const fields = z.strictObject({
   occurredOn: day.nullable().optional(),
   triaged: z.boolean().optional(),
   remindOnHome: z.boolean().optional(),
+  links: recordLinks.optional(),
 });
 export const recordSchema = z.strictObject({
   id,
@@ -35,7 +46,7 @@ export const recordSchema = z.strictObject({
   source: z.enum(["user", "agent"]),
   refs: z.array(recordSourceSchema).max(100),
   reviewPeriod: period.nullable(),
-  links: z.array(recordLinkSchema).max(100),
+  links: recordLinks,
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
   deletedAt: z.iso.datetime().nullable(),
@@ -49,9 +60,9 @@ export const reversibleRecordCommands = [
     id,
     body: recordText,
     occurredOn: day.nullable().default(null),
-    triaged: z.boolean().default(false),
+    triaged: z.boolean().default(true),
     remindOnHome: z.boolean().optional(),
-    links: z.array(recordLinkSchema).max(100).default([]),
+    links: recordLinks.default([]),
     refs: z.array(recordSourceSchema).max(100).default([]),
     reviewPeriod: period.nullable().default(null),
   }),
@@ -76,6 +87,7 @@ export const recordEditable = [
   "occurredOn",
   "triaged",
   "remindOnHome",
+  "links",
 ] as const;
 export const recordScopes = ["active", "inbox", "home", "trash"] as const;
 export const recordScopeSchema = z.enum(recordScopes);
