@@ -2697,8 +2697,12 @@ for (const [latency, interrupted] of [
     const freshGroup = dialog
       .locator(".change-group")
       .filter({ hasText: "补一项观察" });
-    await freshGroup.getByRole("checkbox").uncheck();
-    await freshGroup.getByRole("checkbox").check();
+    const includeObservation = freshGroup.getByRole("checkbox");
+    await expect(includeObservation).toBeChecked();
+    await activateControl(includeObservation);
+    await expect(includeObservation).not.toBeChecked();
+    await activateControl(includeObservation);
+    await expect(includeObservation).toBeChecked();
     const planButton = group.getByRole("button", {
       name: "编辑计划日",
       exact: true,
