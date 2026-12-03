@@ -1,10 +1,6 @@
 import { z } from "zod";
-import { changeLoadSchema, maxChangeGroups } from "./change-sets.ts";
-import {
-  idSchema,
-  maxAgentActions,
-  reversibleItemCommands,
-} from "./commands.ts";
+import { changeLoadSchema } from "./change-sets.ts";
+import { idSchema, reversibleItemCommands } from "./commands.ts";
 import { recordLinkSchema, reversibleRecordCommands } from "./records.ts";
 
 const [create, update, move, finish, restore, wait, repeat, copy] =
@@ -18,9 +14,7 @@ const aliasName = z.string().regex(/^[\p{L}\p{N}_-]{1,80}$/u);
 const alias = aliasName.optional();
 const item = { item: reference };
 const record = { record: reference };
-const refs = z
-  .array(z.union([z.strictObject(item), z.strictObject(record)]))
-  .max(100);
+const refs = z.array(z.union([z.strictObject(item), z.strictObject(record)]));
 
 const action = z.discriminatedUnion("kind", [
   create.omit({ id: true, parentId: true }).extend({
@@ -49,13 +43,13 @@ const action = z.discriminatedUnion("kind", [
       )
       .max(100)
       .default([]),
-    refs: refs.default([]),
+    refs: refs.max(100).default([]),
   }),
   recordUpdate.omit({ id: true, base: true }).extend(record),
   recordLink.omit({ id: true, itemId: true }).extend({ ...record, ...item }),
   recordLifecycle.omit({ id: true }).extend(record),
 ]);
-const actions = z.array(action).min(1).max(maxAgentActions);
+const actions = z.array(action).min(1);
 const description = {
   title: text.optional(),
   reason: z.string().max(1200).default(""),
@@ -77,31 +71,20 @@ export const changeIntentLoadSchema = z.strictObject({
     .optional(),
   intent: z.union([
     z.strictObject({ ...intentDescription, actions }),
-    z
-      .strictObject({
-        ...intentDescription,
-        groups: z
-          .array(
-            z.strictObject({
-              ...description,
-              as: alias,
-              title: text,
-              dependsOn: z.array(aliasName).max(maxChangeGroups).default([]),
-              actions,
-            }),
-          )
-          .min(1)
-          .max(maxChangeGroups),
-      })
-      .refine(
-        ({ groups }) =>
-          groups.reduce((sum, group) => sum + group.actions.length, 0) <=
-          maxAgentActions,
-        {
-          path: ["groups"],
-          message: `An intent supports at most ${maxAgentActions} actions.`,
-        },
-      ),
+    z.strictObject({
+      ...intentDescription,
+      groups: z
+        .array(
+          z.strictObject({
+            ...description,
+            as: alias,
+            title: text,
+            dependsOn: z.array(aliasName).default([]),
+            actions,
+          }),
+        )
+        .min(1),
+    }),
   ]),
 });
 

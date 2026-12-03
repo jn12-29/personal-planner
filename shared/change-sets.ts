@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentActionSchema, idSchema, maxAgentActions } from "./commands.ts";
+import { agentActionSchema, idSchema } from "./commands.ts";
 import {
   recordEditable,
   recordLinkSchema,
@@ -10,7 +10,6 @@ import type { CommandError, CommandResult } from "./model.ts";
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const summary = z.string().trim().min(1).max(200);
 const reason = z.string().max(1200);
-export const maxChangeGroups = 40;
 export const changeFileSchema = z.strictObject({
   format: z.literal("personal-planner.changes"),
   version: z.literal(1),
@@ -19,20 +18,19 @@ export const changeFileSchema = z.strictObject({
   baseRevision: revision,
   title: summary.default("工作区变更"),
   reason: reason.default(""),
-  refs: z.array(recordSourceSchema).max(100).default([]),
+  refs: z.array(recordSourceSchema).default([]),
   groups: z
     .array(
       z.strictObject({
         id: idSchema,
         title: summary,
         reason: reason.default(""),
-        refs: z.array(recordSourceSchema).max(100).optional(),
-        dependsOn: z.array(idSchema).max(maxChangeGroups).default([]),
-        actions: z.array(agentActionSchema).min(1).max(maxAgentActions),
+        refs: z.array(recordSourceSchema).optional(),
+        dependsOn: z.array(idSchema).default([]),
+        actions: z.array(agentActionSchema).min(1),
       }),
     )
-    .min(1)
-    .max(maxChangeGroups),
+    .min(1),
 });
 export const changeLoadSchema = z.strictObject({
   name: z
@@ -81,11 +79,7 @@ export const editKeySchema = z.enum(editKeys);
 const edit = z
   .strictObject({
     groupId: idSchema,
-    action: z
-      .number()
-      .int()
-      .min(0)
-      .max(maxAgentActions - 1),
+    action: z.number().int().nonnegative(),
     key: editKeySchema,
     value: editValueSchema.optional(),
     keep: z.boolean().optional(),
@@ -94,11 +88,11 @@ const edit = z
   .refine((value) => value.keep === true || value.value !== undefined);
 export const changeDraftSchema = z.strictObject({
   revision: revision,
-  selected: z.array(idSchema).max(maxChangeGroups),
-  edits: z.array(edit).max(maxAgentActions * editKeys.length),
+  selected: z.array(idSchema),
+  edits: z.array(edit),
 });
 export const changeSelectionSchema = z.strictObject({
-  selected: z.array(idSchema).min(1).max(maxChangeGroups),
+  selected: z.array(idSchema).min(1),
   clientId: idSchema,
   commandId: idSchema,
   epoch: idSchema,

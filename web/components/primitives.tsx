@@ -266,6 +266,28 @@ export function Capture({
   );
 }
 
+export function SectionToggle({
+  open,
+  toggle,
+  children,
+}: {
+  open?: boolean;
+  toggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="section-toggle"
+      onClick={toggle}
+      aria-expanded={open}
+    >
+      <ChevronDown size={15} aria-hidden />
+      {children}
+    </button>
+  );
+}
+
 export function Section({
   title,
   count,
@@ -296,23 +318,18 @@ export function Section({
   return (
     <section
       className="section"
+      aria-label={title}
       data-drop-attention={dropAttention}
       data-drop-date={dropDate}
     >
       <div className="section-heading">
         {toggle ? (
           <h2>
-            <button
-              type="button"
-              className="section-toggle"
-              onClick={toggle}
-              aria-expanded={open}
-            >
-              <ChevronDown size={15} />
+            <SectionToggle open={open} toggle={toggle}>
               {highlighted && <span className="indicator" />}
               {title}
               <small>{count}</small>
-            </button>
+            </SectionToggle>
           </h2>
         ) : (
           <h2>

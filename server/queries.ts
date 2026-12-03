@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { addDays, localDay, todayIn } from "../shared/dates.ts";
 import {
   active,
@@ -17,6 +17,7 @@ import {
   head,
   items,
   settings,
+  unpack,
 } from "./db.ts";
 import { inboxRecordCount, recordPage } from "./records.ts";
 
@@ -39,15 +40,43 @@ export function bootstrap(
   db: DatabaseSync,
   mode: Bootstrap["mode"],
   version: string,
+  scope: "all" | "plan" = "all",
 ): Bootstrap {
+  const selected =
+    scope === "all"
+      ? items(db, activeSql)
+      : db
+          .prepare(
+            `
+      WITH RECURSIVE visible(id, parent_id) AS (
+        SELECT id, parent_id FROM items
+        WHERE ${activeSql} AND (
+          (lifecycle = 'open' AND attention != 'none')
+          OR planned_date IS NOT NULL
+          OR due_date IS NOT NULL
+          OR (lifecycle = 'waiting' AND followup_date IS NOT NULL)
+        )
+        UNION
+        SELECT parent.id, parent.parent_id FROM visible
+        CROSS JOIN items parent ON parent.id = visible.parent_id
+        WHERE parent.deleted_at IS NULL AND parent.lifecycle IN ('open','waiting')
+      )
+      SELECT items.body FROM visible CROSS JOIN items ON items.id = visible.id
+    `,
+          )
+          .all()
+          .map((row) => unpack<Item>(row)!);
   return {
     ...head(db),
     mode,
     version,
     settings: settings(db),
     inboxRecords: inboxRecordCount(db),
-    items: items(db, activeSql),
-    childCounts: childCounts(db),
+    items: selected,
+    childCounts: childCounts(
+      db,
+      scope === "plan" ? selected.map(({ id }) => id) : undefined,
+    ),
   };
 }
 
@@ -115,13 +144,34 @@ export function paths(db: DatabaseSync) {
   return trail;
 }
 
+function itemAncestors(db: DatabaseSync) {
+  const read = db.prepare(`
+    WITH RECURSIVE trail(id, parent_id, title, depth) AS (
+      SELECT id, parent_id, title, 0 FROM items WHERE id = ?
+      UNION ALL
+      SELECT i.id, i.parent_id, i.title, trail.depth + 1
+      FROM trail JOIN items i ON i.id = trail.parent_id
+    )
+    SELECT id, title FROM trail ORDER BY depth DESC
+  `);
+  return (parentId: string | null) =>
+    parentId
+      ? read
+          .all(parentId)
+          .map(({ id, title }) => ({ id: String(id), title: String(title) }))
+      : [];
+}
+
 export const itemTrail = (db: DatabaseSync, parentId: string | null) =>
-  paths(db)(parentId);
+  itemAncestors(db)(parentId)
+    .map(({ title }) => title)
+    .join(" / ");
 
 export function details(db: DatabaseSync, id: string) {
   const item = getItem(db, id);
   if (!item) return null;
-  const path = paths(db)(item.parentId);
+  const ancestors = itemAncestors(db)(item.parentId);
+  const path = ancestors.map(({ title }) => title).join(" / ");
   const children = items(
     db,
     "parent_id = ? AND deleted_at IS NULL ORDER BY sibling_rank, id",
@@ -136,7 +186,7 @@ export function details(db: DatabaseSync, id: string) {
           .get(item.deleteBatchId)!.total,
       )
     : undefined;
-  return { item, path, children, batchSize };
+  return { item, path, ancestors, children, batchSize };
 }
 
 export function search(
@@ -207,52 +257,83 @@ export function history(
 ) {
   const timezone = settings(db).timezone ?? "UTC";
   const start = days ? addDays(todayIn(timezone), 1 - days) : null;
-  const path = paths(db);
-  const rows: ResultRow[] = [];
-  let count: number | undefined;
-  if (scope === "trash") {
-    count = Number(
-      db
-        .prepare(
-          "SELECT count(*) AS total FROM items WHERE deleted_at IS NOT NULL",
-        )
-        .get()!.total,
+  const ancestors = itemAncestors(db);
+  const path = (item: Item) =>
+    ancestors(item.parentId)
+      .map(({ title }) => title)
+      .join(" / ");
+  const timeColumn = scope === "trash" ? "deleted_at" : "ended_at";
+  const bindings: SQLInputValue[] = [];
+  let range = "";
+  if (start) {
+    db.function("planner_history_day", { deterministic: true }, (value) =>
+      localDay(new Date(String(value)), timezone),
     );
-    const batches = new Map<string, Item[]>();
-    for (const item of items(
-      db,
-      "deleted_at IS NOT NULL ORDER BY deleted_at DESC, id",
-    )) {
-      if (start && localDay(new Date(item.deletedAt!), timezone) < start) break;
-      const batch = batches.get(item.deleteBatchId!) ?? [];
-      batch.push(item);
-      batches.set(item.deleteBatchId!, batch);
-    }
-    for (const batch of batches.values()) {
-      const ids = new Set(batch.map((item) => item.id));
-      const root =
-        batch.find((item) => !item.parentId || !ids.has(item.parentId)) ??
-        batch[0];
-      rows.push({
-        item: root,
-        path: path(root.parentId),
-        batchSize: batch.length,
-      });
-    }
-  } else {
-    for (const item of items(
-      db,
-      "deleted_at IS NULL AND lifecycle = ? ORDER BY ended_at DESC, id",
-      scope,
-    )) {
-      if (start && localDay(new Date(item.endedAt!), timezone) < start) break;
-      rows.push({ item, path: path(item.parentId) });
-    }
+    range = ` AND ${timeColumn} >= ? AND CASE WHEN ${timeColumn} >= ? THEN 1
+      ELSE planner_history_day(${timeColumn}) >= ? END`;
+    bindings.push(addDays(start, -1), addDays(start, 1), start);
   }
+  if (scope === "trash") {
+    const filter = "deleted_at IS NOT NULL" + range;
+    const page = db
+      .prepare(
+        `
+        WITH page AS (
+          SELECT delete_batch_id, count(*) AS size, max(deleted_at) AS deletedAt,
+                 min(id) AS firstId
+          FROM items WHERE ${filter}
+          GROUP BY delete_batch_id
+          ORDER BY deletedAt DESC, firstId
+          LIMIT ? OFFSET ?
+        )
+        SELECT root.body, page.size FROM page
+        JOIN items root ON root.id = (
+          SELECT member.id FROM items member
+          LEFT JOIN items parent
+            ON parent.id = member.parent_id AND parent.delete_batch_id = page.delete_batch_id
+          WHERE member.delete_batch_id = page.delete_batch_id
+          ORDER BY parent.id IS NOT NULL, member.deleted_at DESC, member.id
+          LIMIT 1
+        )
+        ORDER BY page.deletedAt DESC, page.firstId
+      `,
+      )
+      .all(...bindings, pageSize, offset);
+    const count = db
+      .prepare(
+        "SELECT count(*) AS count FROM items WHERE deleted_at IS NOT NULL",
+      )
+      .get()!;
+    const total = db
+      .prepare(
+        "SELECT count(DISTINCT delete_batch_id) AS total FROM items WHERE " +
+          filter,
+      )
+      .get(...bindings)!;
+    return {
+      rows: page.map((row) => {
+        const item = unpack<Item>(row)!;
+        return { item, path: path(item), batchSize: Number(row.size) };
+      }),
+      count: Number(count.count),
+      total: Number(total.total),
+    };
+  }
+  const filter = "deleted_at IS NULL AND lifecycle = ?" + range;
   return {
-    rows: rows.slice(offset, offset + pageSize),
-    total: rows.length,
-    count,
+    rows: items(
+      db,
+      filter + " ORDER BY ended_at DESC, id LIMIT ? OFFSET ?",
+      scope,
+      ...bindings,
+      pageSize,
+      offset,
+    ).map((item) => ({ item, path: path(item) })),
+    total: Number(
+      db
+        .prepare("SELECT count(*) AS total FROM items WHERE " + filter)
+        .get(scope, ...bindings)!.total,
+    ),
   };
 }
 
@@ -301,23 +382,31 @@ export function review(
   }
   const offset = filter.offset ?? 0;
   const limit = filter.limit ?? 50;
+  const records = recordPage(db, {
+    bodyLimit: 1200,
+    from: start,
+    to: end,
+    itemId: filter.itemId,
+    offset,
+    limit,
+    dateField: "occurrence",
+  });
   return {
+    epoch: records.epoch,
+    revision: records.revision,
+    timezone,
     rows:
       filter.limit === undefined ? rows : rows.slice(offset, offset + limit),
     total: rows.length,
+    nextOffset:
+      filter.limit !== undefined && offset + limit < rows.length
+        ? offset + limit
+        : records.nextOffset,
     stale: filter.limit === undefined ? stale : stale.slice(0, limit),
     pending: pending.slice(0, limit),
     inbox,
     from: start,
     to: end,
-    records: recordPage(db, {
-      bodyLimit: 1200,
-      from: start,
-      to: end,
-      itemId: filter.itemId,
-      offset,
-      limit,
-      dateField: "occurrence",
-    }),
+    records,
   };
 }

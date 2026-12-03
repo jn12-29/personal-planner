@@ -19,9 +19,10 @@ npm run test:e2e
 | --- | --- |
 | 随想提醒、排序拖拽和日程 | A03、A05、A07、A08、A12 覆盖首页提醒、排序撤销、树和分组拖拽、拖动改期、月览换月及提示倒计时。 |
 | Agent 接入与变更审阅 | AG01–AG04、T07–T09、T12、T22–T26 覆盖独立 CLI 安装、短 JSON 送审及幂等重试、跨客户端审阅、应用和撤销。 |
-| 组合变更 | `tests/change-intents.test.ts` 覆盖组依赖、连续修改、人工编辑中间步骤、稳定 key 和 40 组共 200 个含日期的创建动作。 |
+| 组合变更 | `tests/change-intents.test.ts` 覆盖组依赖、连续修改、人工编辑中间步骤、稳定 key 和 42 组共 242 个含日期的动作的编辑、应用及撤销。 |
 | 时间线和异常网络 | T19、T20 及 `one apply click` 用例覆盖时间线范围切换、手动改期、0/300/900 ms 模拟延迟、连接中断和提交响应丢失。 |
-| 性能 | A23、T17 使用 5,000 活跃事项、1,000 历史和 10,000 记录。日志中的 `PERFORMANCE_SERVICE` 与 `PERFORMANCE_BROWSER` 输出测量结果。 |
+| 性能 | A23、T17 使用 5,000 活跃事项、1,000 历史和 10,000 记录。浏览器测量首条内容可绘制的时间及首屏响应大小，验证规划和记录页按需请求。日志中的 `PERFORMANCE_SERVICE` 与 `PERFORMANCE_BROWSER` 输出测量结果。 |
+| Agent 周报输入 | 独立安装的 CLI 验证期间查询翻页、补记按发生日期归档、长记录可取全文，以及初始化保留既有 Agent 约定和备忘录。 |
 | 数据与访问控制 | D01–D04、S01–S05 覆盖快照恢复、数据库迁移、TCP 白名单、Host、Origin、TLS 和敏感路径。 |
 
 [桌面审阅](screenshots/desktop-review-timeline.png) · [移动审阅](screenshots/mobile-review-timeline.png) · [移动深色](screenshots/mobile-review-dark.png)

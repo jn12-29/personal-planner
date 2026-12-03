@@ -132,6 +132,18 @@ function readRoute(): Route {
   };
 }
 
+function WorkspaceLoading({ error }: { error: boolean }) {
+  return error ? (
+    <button className="button quiet" onClick={() => void workspace.loadAll()}>
+      无法读取全部事项，重试
+    </button>
+  ) : (
+    <p className="muted" role="status">
+      正在读取全部事项…
+    </p>
+  );
+}
+
 export function App() {
   const state = useWorkspace();
   const [route, setRoute] = useState(readRoute);
@@ -158,6 +170,7 @@ export function App() {
   const detail = useResource<{
     item: Item;
     path: string;
+    ancestors: Pick<Item, "id" | "title">[];
     children: Item[];
     batchSize?: number;
   }>(route.item ? "/items/" + route.item : null, state.revision);
@@ -166,7 +179,7 @@ export function App() {
     : undefined;
 
   useEffect(() => {
-    void workspace.initialize();
+    void workspace.initialize(routeRef.current.view === "tree");
     const timer = window.setInterval(() => setInstant(new Date()), 15_000);
     const refocus = () => setInstant(new Date());
     window.addEventListener("focus", refocus);
@@ -179,6 +192,15 @@ export function App() {
       screen.removeEventListener("change", screenChange);
     };
   }, []);
+
+  const needsAll =
+    route.view === "tree" ||
+    overlay?.kind === "parent" ||
+    overlay?.kind === "changes";
+  const workspaceReady = state.epoch !== null;
+  useEffect(() => {
+    if (needsAll && workspaceReady) void workspace.loadAll();
+  }, [needsAll, workspaceReady]);
 
   useEffect(() => {
     if (detail.data)
@@ -388,11 +410,36 @@ export function App() {
     });
   }
 
-  function finish(
+  async function actionBranch(
+    item: Item,
+    kind: "complete" | "cancel" | "trash",
+  ) {
+    const count = state.childCounts[item.id];
+    const loaded = branch(item.id, groups);
+    if (
+      item.revision === 0 ||
+      count?.total === 0 ||
+      (state.complete && !count && !loaded.length) ||
+      (kind !== "trash" &&
+        (state.complete || (count && count.total === count.ended)))
+    )
+      return loaded;
+    return request<Item[]>("/items/" + item.id + "/descendants");
+  }
+
+  async function finish(
     item: Item,
     kind: "complete" | "cancel" | "trash" | "restore",
   ) {
-    const descendants = branch(item.id, groups);
+    if (kind === "restore") {
+      execute({ kind, id: item.id });
+      return;
+    }
+    const descendants = await actionBranch(item, kind).catch(() => {
+      workspace.feedback("无法确认子事项，请重试。", false, true);
+      return null;
+    });
+    if (!descendants) return;
     const live = descendants.filter(active);
     if (kind === "complete" && live.length) {
       setOverlay({
@@ -402,10 +449,6 @@ export function App() {
         action: "查看子事项",
         execute: () => focus(item.id),
       });
-      return;
-    }
-    if (kind === "restore") {
-      execute({ kind, id: item.id });
       return;
     }
     if (
@@ -613,12 +656,19 @@ export function App() {
     execute({ kind: "bulk", ids: selected, action });
     setSelected([]);
   }
-  function confirmBatch(kind: "cancel" | "trash") {
+  async function confirmBatch(kind: "cancel" | "trash") {
     const title = kind === "trash" ? "批量移入回收站" : "批量取消";
     const records = new Map<string, Item>();
-    for (const item of selectedItems) {
+    const subtrees = await Promise.all(
+      selectedItems.map((item) => actionBranch(item, kind)),
+    ).catch(() => {
+      workspace.feedback("无法确认子事项，请重试。", false, true);
+      return null;
+    });
+    if (!subtrees) return;
+    for (const [index, item] of selectedItems.entries()) {
       records.set(item.id, item);
-      for (const child of branch(item.id, groups))
+      for (const child of subtrees[index])
         if (kind === "trash" || active(child)) records.set(child.id, child);
     }
     const count = records.size;
@@ -671,6 +721,19 @@ export function App() {
             : undefined
         }
         onClick={() => navigate({ view: key })}
+        onMouseEnter={
+          key === "tree" && state.status === "ready"
+            ? () => void workspace.loadAll()
+            : undefined
+        }
+        onFocus={
+          key === "tree" && state.status === "ready"
+            ? (event) => {
+                if (event.currentTarget.matches(":focus-visible"))
+                  void workspace.loadAll();
+              }
+            : undefined
+        }
         type="button"
         aria-label={name}
         title={name}
@@ -699,7 +762,11 @@ export function App() {
       />
     );
   else if (route.view === "tree")
-    view = (
+    view = !state.complete ? (
+      <WorkspaceLoading
+        error={state.fullLoad === "error" || state.status === "offline"}
+      />
+    ) : (
       <Tree
         root={route.focus ? state.items.get(route.focus) : undefined}
         groups={groups}
@@ -940,7 +1007,9 @@ export function App() {
               <Detail
                 key={activeDetail.id}
                 item={activeDetail}
-                ancestors={itemPath(activeDetail, state.items)}
+                ancestors={
+                  detail.data?.ancestors ?? itemPath(activeDetail, state.items)
+                }
                 path={detail.data?.path ?? pathText(activeDetail, state.items)}
                 children={groups.get(activeDetail.id) ?? []}
                 today={today}
@@ -1086,20 +1155,29 @@ export function App() {
           close={closeOverlay}
         />
       )}
-      {overlay?.kind === "changes" && (
-        <ChangeReview
-          id={overlay.id}
-          close={closeOverlay}
-          openItem={(id) => {
-            closeOverlay();
-            openItemId(id);
-          }}
-          openRecord={(id) => {
-            closeOverlay();
-            openRecord(id);
-          }}
-        />
-      )}
+      {overlay?.kind === "changes" &&
+        (state.complete ? (
+          <ChangeReview
+            id={overlay.id}
+            close={closeOverlay}
+            openItem={(id) => {
+              closeOverlay();
+              openItemId(id);
+            }}
+            openRecord={(id) => {
+              closeOverlay();
+              openRecord(id);
+            }}
+          />
+        ) : (
+          <Modal title="审阅变更" close={closeOverlay}>
+            <div className="modal-body">
+              <WorkspaceLoading
+                error={state.fullLoad === "error" || state.status === "offline"}
+              />
+            </div>
+          </Modal>
+        ))}
       {overlay?.kind === "confirm" && (
         <Confirm
           title={overlay.title}
@@ -1115,31 +1193,45 @@ export function App() {
         />
       )}
       {overlay?.kind === "parent" &&
-        (() => {
-          const excluded = new Set(
-            overlay.items.flatMap((item) => [
-              item.id,
-              ...branch(item.id, groups).map((child) => child.id),
-            ]),
-          );
-          const candidates = [...state.items.values()].filter(
-            (item) =>
-              active(item) && !item.recurrence && !excluded.has(item.id),
-          );
-          return (
-            <ParentPicker
-              close={closeOverlay}
-              items={candidates}
-              path={(item) => pathText(item, state.items)}
-              choose={(parentId) => {
-                if (overlay.items.length === 1)
-                  execute({ kind: "move", id: overlay.items[0].id, parentId });
-                else applyBatch({ kind: "move", parentId });
-                closeOverlay();
-              }}
-            />
-          );
-        })()}
+        (state.complete ? (
+          (() => {
+            const excluded = new Set(
+              overlay.items.flatMap((item) => [
+                item.id,
+                ...branch(item.id, groups).map((child) => child.id),
+              ]),
+            );
+            const candidates = [...state.items.values()].filter(
+              (item) =>
+                active(item) && !item.recurrence && !excluded.has(item.id),
+            );
+            return (
+              <ParentPicker
+                close={closeOverlay}
+                items={candidates}
+                path={(item) => pathText(item, state.items)}
+                choose={(parentId) => {
+                  if (overlay.items.length === 1)
+                    execute({
+                      kind: "move",
+                      id: overlay.items[0].id,
+                      parentId,
+                    });
+                  else applyBatch({ kind: "move", parentId });
+                  closeOverlay();
+                }}
+              />
+            );
+          })()
+        ) : (
+          <Modal title="移动到…" close={closeOverlay}>
+            <div className="modal-body">
+              <WorkspaceLoading
+                error={state.fullLoad === "error" || state.status === "offline"}
+              />
+            </div>
+          </Modal>
+        ))}
       {overlay?.kind === "copy" && (
         <Modal title="复制事项" close={closeOverlay} compact>
           <div className="modal-body">
@@ -1158,7 +1250,10 @@ export function App() {
             >
               复制当前事项
             </button>
-            {!!groups.get(overlay.item.id)?.length && (
+            {!!(
+              state.childCounts[overlay.item.id]?.total ??
+              groups.get(overlay.item.id)?.length
+            ) && (
               <button
                 className="button quiet"
                 onClick={() => {

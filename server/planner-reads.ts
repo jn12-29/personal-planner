@@ -10,7 +10,7 @@ import { integer } from "./http-json.ts";
 import { details, review, search } from "./queries.ts";
 import { getRecord, recordPage } from "./records.ts";
 import { workspaceContext } from "./workspace-context.ts";
-import { getItem } from "./db.ts";
+import { descendants, getItem } from "./db.ts";
 import { recordHeading } from "../shared/model.ts";
 
 export function dateQuery(value: unknown) {
@@ -50,6 +50,12 @@ export function plannerReads(db: DatabaseSync) {
     const item = id.success ? details(db, id.data) : null;
     if (!item) throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
     res.json(item);
+  });
+  router.get("/items/:id/descendants", (req, res) => {
+    const id = idSchema.safeParse(req.params.id);
+    if (!id.success || !getItem(db, id.data))
+      throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
+    res.json(descendants(db, id.data));
   });
   router.get("/records/:id", (req, res) => {
     const id = idSchema.safeParse(req.params.id);

@@ -1,6 +1,7 @@
 import { recordHeading } from "../../shared/model.ts";
 import {
   startTransition,
+  useEffect,
   useOptimistic,
   useState,
   type ReactNode,
@@ -14,7 +15,13 @@ import type { PlannerRecord, RecordScope } from "../../shared/records.ts";
 import { useResource } from "../resource.ts";
 import { pathText } from "../selectors.ts";
 import { useWorkspace, workspace, type Pending } from "../workspace.ts";
-import { Capture, Confirm, Empty, Segmented } from "./primitives.tsx";
+import {
+  Capture,
+  Confirm,
+  Empty,
+  SectionToggle,
+  Segmented,
+} from "./primitives.tsx";
 import { BranchFilter } from "./branch-filter.tsx";
 
 type RecordPage = {
@@ -22,6 +29,75 @@ type RecordPage = {
   total: number;
   nextOffset: number | null;
 };
+export const recordDatePreferencesKey = "xu-record-date-folds";
+
+function RecordDateGroups({
+  days,
+  scope,
+  renderRows,
+}: {
+  days: ReadonlyMap<string, RecordPage["rows"]>;
+  scope: RecordScope;
+  renderRows: (records: RecordPage["rows"]) => ReactNode;
+}) {
+  const [folded, setFolded] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(recordDatePreferencesKey) ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(recordDatePreferencesKey, JSON.stringify(folded));
+    } catch {
+      // Keep the current view usable without browser storage.
+    }
+  }, [folded]);
+  const months = Map.groupBy(
+    [...days].sort(([a], [b]) => b.localeCompare(a)),
+    ([day]) => day.slice(0, 7),
+  );
+
+  function toggle(key: string) {
+    setFolded((previous) =>
+      previous.includes(key)
+        ? previous.filter((entry) => entry !== key)
+        : [...previous, key],
+    );
+  }
+
+  return [...months].map(([month, dates]) => {
+    const monthKey = scope + ":" + month;
+    const monthOpen = !folded.includes(monthKey);
+    return (
+      <section key={month} className="record-month">
+        <h3>
+          <SectionToggle open={monthOpen} toggle={() => toggle(monthKey)}>
+            {prettyDate(month + "-01", { day: undefined })}
+          </SectionToggle>
+        </h3>
+        <div hidden={!monthOpen}>
+          {dates.map(([day, records]) => {
+            const dayKey = scope + ":" + day;
+            const dayOpen = !folded.includes(dayKey);
+            return (
+              <section key={day} className="record-day">
+                <h4>
+                  <SectionToggle open={dayOpen} toggle={() => toggle(dayKey)}>
+                    {prettyDate(day, { year: undefined })}
+                  </SectionToggle>
+                </h4>
+                <div hidden={!dayOpen}>{renderRows(records)}</div>
+              </section>
+            );
+          })}
+        </div>
+      </section>
+    );
+  });
+}
+
 type RecordDetails = PlannerRecord & {
   sources?: {
     id: string;
@@ -130,6 +206,27 @@ export function Records({
     setFilter({ ...filter, [key]: value });
     setOffset(0);
   }
+  const renderRows = (records: RecordPage["rows"]) =>
+    records.map((record) => (
+      <button
+        key={record.id}
+        className="record-row"
+        onClick={() => open(record.id)}
+      >
+        <span className="record-title">{recordHeading(record.body)}</span>
+        {record.body.trim() !== recordHeading(record.body) && (
+          <span className="record-excerpt">
+            {record.excerpt ?? record.body.trim().slice(0, 180)}
+          </span>
+        )}
+        <span className="record-meta">
+          {record.source === "agent" ? "Agent" : "记录"}
+          {record.occurredOn && ` · 发生于 ${record.occurredOn}`}
+          {scope !== "home" && record.remindOnHome && " · 首页提醒"}
+          {state.syncing.has(record.id) && " · 待同步"}
+        </span>
+      </button>
+    ));
   const content = (
     <div className="record-list">
       {filters && (
@@ -160,6 +257,7 @@ export function Records({
           </label>
           <BranchFilter
             items={state.items}
+            onOpen={() => void workspace.loadAll()}
             value={filter.item}
             change={(id) => change("item", id)}
           />
@@ -178,31 +276,16 @@ export function Records({
       {!list.length && resource.data && empty && (
         <Empty>这里暂时没有记录。</Empty>
       )}
-      {[...days].map(([day, records]) => (
-        <section key={day} className="record-day">
-          <h3>{prettyDate(day)}</h3>
-          {records.map((record) => (
-            <button
-              key={record.id}
-              className="record-row"
-              onClick={() => open(record.id)}
-            >
-              <span className="record-title">{recordHeading(record.body)}</span>
-              {record.body.trim() !== recordHeading(record.body) && (
-                <span className="record-excerpt">
-                  {record.excerpt ?? record.body.trim().slice(0, 180)}
-                </span>
-              )}
-              <span className="record-meta">
-                {record.source === "agent" ? "Agent" : "记录"}
-                {record.occurredOn && ` · 发生于 ${record.occurredOn}`}
-                {scope !== "home" && record.remindOnHome && " · 首页提醒"}
-                {state.syncing.has(record.id) && " · 待同步"}
-              </span>
-            </button>
-          ))}
-        </section>
-      ))}
+      {scope === "inbox" || filters ? (
+        <RecordDateGroups days={days} scope={scope} renderRows={renderRows} />
+      ) : (
+        [...days].map(([day, records]) => (
+          <section key={day} className="record-day">
+            <h3>{prettyDate(day)}</h3>
+            {renderRows(records)}
+          </section>
+        ))
+      )}
       {(offset > 0 || resource.data?.nextOffset != null) && (
         <div className="pagination">
           <button
@@ -223,22 +306,13 @@ export function Records({
       )}
     </div>
   );
-  if (scope !== "home" && scope !== "inbox") return content;
-  if (
-    scope === "home" &&
-    !list.length &&
-    !offset &&
-    !resource.data?.nextOffset &&
-    !resource.error
-  )
+  if (scope !== "home") return content;
+  if (!list.length && !offset && !resource.data?.nextOffset && !resource.error)
     return null;
-  const heading = scope === "home" ? "随想提醒" : "待整理记录";
-  const headingId =
-    scope === "home" ? "home-record-reminders" : "inbox-records";
   return (
-    <section className="section" aria-labelledby={headingId}>
+    <section className="section" aria-labelledby="home-record-reminders">
       <div className="section-heading">
-        <h2 id={headingId}>{heading}</h2>
+        <h2 id="home-record-reminders">随想提醒</h2>
       </div>
       {content}
     </section>
@@ -246,10 +320,12 @@ export function Records({
 }
 
 export function InboxRecords({
+  inboxRecords,
   inboxItems,
   timezone,
   open,
 }: {
+  inboxRecords: ReactNode;
   inboxItems: ReactNode;
   timezone: string;
   open: (id: string) => void;
@@ -268,14 +344,14 @@ export function InboxRecords({
           change={setPane}
         />
       </div>
-      <Records
-        key={pane}
-        scope={pane}
-        timezone={timezone}
-        open={open}
-        filters={pane === "active"}
-      />
-      {pane === "inbox" && inboxItems}
+      {pane === "inbox" ? (
+        <>
+          {inboxRecords}
+          {inboxItems}
+        </>
+      ) : (
+        <Records scope="active" timezone={timezone} open={open} filters />
+      )}
     </>
   );
 }
@@ -580,6 +656,7 @@ export function RecordDetail({
                 <input
                   value={link}
                   placeholder="搜索事项…"
+                  onFocus={() => void workspace.loadAll()}
                   onChange={(e) => setLink(e.target.value)}
                 />
               </label>
@@ -680,7 +757,10 @@ export function RecordDetail({
                 {derive === undefined && (
                   <button
                     className="button quiet"
-                    onClick={() => setDerive(recordHeading(record.body))}
+                    onClick={() => {
+                      void workspace.loadAll();
+                      setDerive(recordHeading(record.body));
+                    }}
                   >
                     拆成事项
                   </button>

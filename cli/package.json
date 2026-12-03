@@ -1,6 +1,6 @@
 {
   "name": "@personal-planner/cli",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Command-line client for a self-hosted Personal Planner workspace",

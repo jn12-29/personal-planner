@@ -7,7 +7,11 @@ import {
 } from "../shared/change-intents.ts";
 import { changeFileSchema } from "../shared/change-sets.ts";
 import { recordHeading } from "../shared/model.ts";
-import { dependencies, findChangeSet, loadChangeSet } from "./change-sets.ts";
+import {
+  changeGroupOrder,
+  findChangeSet,
+  loadChangeSet,
+} from "./change-sets.ts";
 import { getItem, head } from "./db.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
 import { deterministicId } from "./identity.ts";
@@ -206,8 +210,7 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
       return id;
     }),
   }));
-  const groups = dependencies(
-    { groups: linkedGroups },
+  const groups = changeGroupOrder({ groups: linkedGroups })(
     linkedGroups.map(({ id }) => id),
   ).map((group) => {
     const id = group.id;

@@ -46,6 +46,8 @@ interface LocalDatabase extends DBSchema {
 }
 interface WorkspaceView {
   items: ReadonlyMap<string, Item>;
+  complete: boolean;
+  fullLoad: "idle" | "loading" | "error";
   childCounts: Record<string, ChildCount>;
   inboxRecords: number;
   pending: Pending[];
@@ -66,7 +68,11 @@ function affected(payload: Payload) {
   return [];
 }
 
-function optimistic(entries: Pending[], source: ReadonlyMap<string, Item>) {
+function optimistic(
+  entries: Pending[],
+  source: ReadonlyMap<string, Item>,
+  counts: Record<string, ChildCount>,
+) {
   const items = new Map(source);
   const syncing = new Set<string>();
   for (const entry of entries) {
@@ -160,6 +166,7 @@ function optimistic(entries: Pending[], source: ReadonlyMap<string, Item>) {
       ) {
         // Preflight branch actions stay visible until their acknowledged transaction.
         if (
+          counts[item.id]?.total ||
           [...items.values()].some(
             (child) => child.parentId === item.id && !child.deletedAt,
           )
@@ -192,9 +199,12 @@ class Workspace {
   private booted = false;
   private drainActive = false;
   private refreshActive?: Promise<void>;
+  private fullRequest?: Promise<boolean>;
   private seenFeedback = 0;
   private current: WorkspaceView = {
     items: new Map(),
+    complete: false,
+    fullLoad: "idle",
     childCounts: {},
     inboxRecords: 0,
     pending: [],
@@ -217,7 +227,11 @@ class Workspace {
   confirmedItems = (): ReadonlyMap<string, Item> => this.serverItems;
 
   private publish(changes: Partial<WorkspaceView> = {}) {
-    const derived = optimistic(this.entries, this.serverItems);
+    const derived = optimistic(
+      this.entries,
+      this.serverItems,
+      changes.childCounts ?? this.current.childCounts,
+    );
     this.current = {
       ...this.current,
       ...changes,
@@ -235,9 +249,7 @@ class Workspace {
     this.publish({ feedback: null });
   }
 
-  async initialize() {
-    if (this.booted) return;
-    this.booted = true;
+  private async restoreOutbox() {
     try {
       this.db = await openDB<LocalDatabase>("xu-planner-local", 1, {
         upgrade(db) {
@@ -254,6 +266,16 @@ class Workspace {
     } catch {
       this.publish({ storageFailed: true });
     }
+  }
+
+  async initialize(full: boolean) {
+    if (this.booted) return;
+    this.booted = true;
+    this.refreshActive = this.fetchCurrent(full, this.restoreOutbox()).finally(
+      () => {
+        this.refreshActive = undefined;
+      },
+    );
     await this.refresh();
     const tick = () => {
       clearTimeout(this.changesTimer);
@@ -298,16 +320,49 @@ class Workspace {
     void this.drain();
   }
 
-  private async fetchCurrent() {
+  async loadAll() {
+    if (this.current.complete) return true;
+    this.fullRequest ??= this.expandWorkspace().finally(() => {
+      this.fullRequest = undefined;
+    });
+    return this.fullRequest;
+  }
+
+  private async expandWorkspace() {
+    this.publish({ fullLoad: "loading" });
+    await this.refreshActive;
+    if (!this.current.complete && this.current.status !== "forbidden") {
+      this.refreshActive = this.fetchCurrent(true).finally(() => {
+        this.refreshActive = undefined;
+      });
+      await this.refresh();
+    }
+    this.publish({ fullLoad: this.current.complete ? "idle" : "error" });
+    return this.current.complete;
+  }
+
+  private async fetchCurrent(
+    full = this.current.complete,
+    local?: Promise<void>,
+  ) {
+    const current = this.current;
     try {
-      const current = this.current;
-      if (current.epoch) {
+      if (current.epoch && (!full || current.complete)) {
         const qs = new URLSearchParams({
           since: String(current.revision),
           epoch: current.epoch,
         });
         const update = await request<Changes>("/changes?" + qs);
-        if (!update.reset) {
+        if (
+          !update.reset &&
+          (this.current.complete ||
+            !update.items.some(
+              (item) =>
+                active(item) &&
+                item.parentId &&
+                !this.serverItems.has(item.parentId),
+            ))
+        ) {
           if (
             update.epoch === this.current.epoch &&
             update.revision > this.current.revision
@@ -319,14 +374,27 @@ class Workspace {
           return;
         }
       }
-      const loaded = await request<Bootstrap>("/bootstrap");
-      this.serverItems = new Map(loaded.items.map((item) => [item.id, item]));
+      let loaded = await request<Bootstrap>(
+        full ? "/bootstrap" : "/bootstrap?scope=plan",
+      );
+      await local;
+      // A write can be acknowledged while the snapshot is in transit.
+      while (
+        loaded.epoch === this.current.epoch &&
+        loaded.revision < this.current.revision
+      )
+        loaded = await request<Bootstrap>(
+          full ? "/bootstrap" : "/bootstrap?scope=plan",
+        );
+      if (!full && this.current.complete) return;
       if (current.epoch && loaded.epoch !== current.epoch) {
         this.device = { ...this.device, undo: [], redo: [] };
         await this.db?.put("preferences", this.device, "device");
       }
+      this.serverItems = new Map(loaded.items.map((item) => [item.id, item]));
       this.publish({
         status: "ready",
+        complete: full,
         epoch: loaded.epoch,
         revision: loaded.revision,
         settings: loaded.settings,
@@ -336,10 +404,11 @@ class Workspace {
         inboxRecords: loaded.inboxRecords ?? 0,
       });
     } catch (error) {
+      await local;
       if (error instanceof RequestError && error.status === 403) {
         this.serverItems.clear();
-        this.publish({ status: "forbidden" });
-      } else {
+        this.publish({ status: "forbidden", complete: false, epoch: null });
+      } else if (!full || current.complete || !current.epoch) {
         this.publish({ status: "offline" });
       }
     }
@@ -668,7 +737,7 @@ class Workspace {
             if (error.status === 409) await this.fetchCurrent();
           } else if (error instanceof RequestError && error.status === 403) {
             this.serverItems.clear();
-            this.publish({ status: "forbidden" });
+            this.publish({ status: "forbidden", complete: false, epoch: null });
           } else if (error instanceof RequestError && error.status >= 500) {
             this.feedback(labels.messages.retry, false, true);
             this.queueTimer = window.setTimeout(() => {

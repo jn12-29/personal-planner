@@ -15,9 +15,21 @@ const topics = {
     "planner describe --json",
     "Return the server's current command envelopes and endpoint paths.",
   ],
-  memory: [
-    "planner memory [--item UUID] [--days 7|30] [--limit N] > memory.md",
-    "Write a Markdown snapshot with titles and project paths. Use search --json to look up matching items or records, then item or record show to read the full source.",
+  "agent init": [
+    "planner agent init [DIRECTORY]",
+    "Copy the workspace AGENTS.md and MEMORY.md into an external agent's working directory. Existing local files are kept.",
+  ],
+  "agent read": [
+    "planner agent read AGENTS.md|MEMORY.md [--json]",
+    "Read the current shared Markdown exactly as saved. Use --json to also get the document version.",
+  ],
+  "agent write": [
+    "planner agent write AGENTS.md|MEMORY.md --file PATH|- [--base-version UUID]",
+    "Replace the shared Markdown with an authorized edit. When editing an existing document, pass its version from agent read --json to detect changes made elsewhere.",
+  ],
+  overview: [
+    "planner overview [--item UUID] [--days 7|30] [--limit N] > overview.md",
+    "Read a Markdown overview with current plans, titles and project paths. Use search, item or record show for the original data.",
   ],
   context: [
     "planner context <UUID> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--depth N] [--offset N] [--limit N] --json",
@@ -60,18 +72,10 @@ const topics = {
     "Search titles, paths, notes and record content. Use the returned UUID to distinguish items with the same title.",
   ],
   review: [
-    "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] --json",
-    `Read finished items, pending work and records for a period. The workspace time zone defines the dates.
+    "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] [--limit N] [--offset N] --json",
+    `Read outcomes and original records for an inclusive date range in the workspace time zone. Follow nextOffset until null.
 
-Project review example (set PROJECT to the matching ID from the search result):
-  planner memory > memory.md
-  planner search "project title" --type item --json
-  planner context "$PROJECT" --json > project.json
-  planner review 7 --item "$PROJECT" --json > period.json
-
-Use from and to from period.json, completed items with lifecycle done, and the actual record bodies. Read complete evidence with planner record show ID when a result is truncated. Distinguish completed work, cancelled items, open work and unknowns. If there is nothing to report, stop.
-
-Write an intent using a recordCreate action with triaged: true, reviewPeriod: { from, to }, links: [{ item: { id: PROJECT } }] and refs: [{ record: { id: RECORD_ID } }] or [{ item: { id: ITEM_ID } }]. With permission run planner changes load intent.json --context project.json and use its review URL. After applying, open the report from the project's related records or search.`,
+For a weekly report, specify both dates and start without --item to include unlinked notes. Records use the occurrence date when set, and the entry date otherwise. Open truncated notes with planner record show ID. See the guide created by planner agent init for writing and saving a report.`,
   ],
   activity: [
     "planner activity [--offset N] --json",
@@ -110,7 +114,7 @@ Use a unique exact item title or full path with " / ", an exact record heading, 
     "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
     `Stage a short JSON intent. Use - to read JSON from stdin. For existing targets, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates. If the connection is interrupted, use --file with the saved retry request printed by the CLI.
 
-Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. A group can also add "dependsOn": ["groupAlias"], referring to another group's "as". Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. Each intent supports up to 200 actions across up to 40 groups. See planner changes --help for an example and planner describe --json for the schema.`,
+Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. A group can also add "dependsOn": ["groupAlias"], referring to another group's "as". Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. See planner changes --help for an example and planner describe --json for the schema.`,
   ],
   "changes show": [
     "planner changes show [ID] --json",
@@ -143,9 +147,10 @@ Connect:
   planner config set server http://PLANNER_HOST:PORT
   planner doctor                 Confirm the workspace mode and server version
   planner config show            Show the saved connection
+  planner agent init [DIRECTORY] Copy the workspace agent guide and memo
 
 Read:
-  memory                          Start with the current Markdown workspace snapshot
+  overview                        Read the current Markdown workspace overview
   describe --json                Discover the server's current command schemas
   workspace [active|inbox]        Read state, time zone and the latest revision
   item <UUID>                     Open an identified item
@@ -154,6 +159,7 @@ Read:
   search <text>                   Find existing items before creating new ones
   review [7|30]                   Review the last 7 or 30 days
   activity                        See submitted batches and undo IDs
+  agent read AGENTS.md|MEMORY.md   Read the shared guide or memo
 
 Write:
   capture <text>                  Preserve raw input for clarification
@@ -164,6 +170,7 @@ Write:
   apply [--file batch.json]       Commit an authorized batch
   undo <undo-id>                  Reverse an applied Agent batch
   changes --help                  Stage changes from a short JSON intent
+  agent write --help              Update a shared guide or memo
 
 Use planner <command> --help for parameters. --server overrides PLANNER_SERVER,
 then the saved address. Pipe input to preview, apply or undo to send an exact

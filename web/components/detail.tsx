@@ -249,7 +249,7 @@ export function Detail({
   related,
 }: {
   item: Item;
-  ancestors: Item[];
+  ancestors: Pick<Item, "id" | "title">[];
   path: string;
   children: Item[];
   today: string;

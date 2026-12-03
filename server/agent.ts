@@ -12,6 +12,12 @@ import {
   idSchema,
 } from "../shared/commands.ts";
 import { productName, type Bootstrap } from "../shared/model.ts";
+import { agentDocumentUpdateSchema } from "../shared/agent-documents.ts";
+import {
+  agentDocumentName,
+  getAgentDocument,
+  updateAgentDocument,
+} from "./agent-documents.ts";
 import { runAgentCommand } from "./commands.ts";
 import { agentSocketPath } from "./config.js";
 import { activeSql, childCounts, head, items, settings } from "./db.ts";
@@ -20,7 +26,7 @@ import { formatError, integer, jsonRequests, notFound } from "./http-json.ts";
 import { plannerReads } from "./planner-reads.ts";
 import { bootstrap } from "./queries.ts";
 import { recordPage } from "./records.ts";
-import { memoryMarkdown } from "./workspace-context.ts";
+import { overviewMarkdown } from "./workspace-context.ts";
 import { changeRoutes, changeSchemas } from "./change-routes.ts";
 
 const writes = ["preview", "apply", "undo"] as const;
@@ -48,7 +54,8 @@ export function agentRoutes(
         "/search?q=&type=item|record|all&scope=active|history|trash&offset=0",
         "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID",
         "/context/:id?limit=25&offset=0&depth=4",
-        "/memory.md?days=7|30&item=UUID",
+        "/overview.md?days=7|30&item=UUID",
+        "/documents/:name",
         "/changes/current",
         "/changes/:id",
       ].map((path) => prefix + path),
@@ -77,22 +84,39 @@ export function agentRoutes(
           schema: "changeReview",
         },
         changesDiscard: { path: prefix + "/changes/:id/discard" },
+        documentUpdate: {
+          path: prefix + "/documents/:name",
+          schema: "agentDocumentUpdate",
+        },
       },
       schemas: {
         batch: z.toJSONSchema(agentBatchSchema, { io: "input" }),
         undo: z.toJSONSchema(agentUndoSchema, { io: "input" }),
+        agentDocumentUpdate: z.toJSONSchema(agentDocumentUpdateSchema, {
+          io: "input",
+        }),
         ...changeSchemas,
       },
     }),
   );
-  routes.get("/memory.md", (req, res) => {
+  routes.get("/documents/:name", (req, res) => {
+    res.json(getAgentDocument(db, agentDocumentName(req.params.name)));
+  });
+  routes.post("/documents/:name", (req, res) => {
+    const name = agentDocumentName(req.params.name);
+    const update = agentDocumentUpdateSchema.safeParse(req.body);
+    if (!update.success)
+      reject("BAD_DOCUMENT", "请提交 Markdown 正文和文件版本。");
+    res.json(updateAgentDocument(db, name, update.data));
+  });
+  routes.get("/overview.md", (req, res) => {
     const itemId = idSchema.optional().safeParse(req.query.item);
     const days = integer(req.query.days, 7);
     const limit = integer(req.query.limit, 12);
     if (!itemId.success || ![7, 30].includes(days) || limit < 1 || limit > 50)
       reject("BAD_QUERY", "快照范围无效。");
     res.type("text/markdown").send(
-      memoryMarkdown(db, packageInfo.version, {
+      overviewMarkdown(db, packageInfo.version, {
         itemId: itemId.data,
         days,
         limit,

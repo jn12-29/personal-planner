@@ -9,10 +9,16 @@
 ```sh
 planner doctor
 planner --help
-planner memory > memory.md
+planner agent init ./planner-workspace
 ```
 
-`--server` 或 `PLANNER_SERVER` 可临时指定地址。每次处理前重新生成 `memory.md`。从摘要的标题或路径定位相关内容，需要精确引用时用 `planner search "标题关键词" --json` 查询 ID。
+`planner agent init` 将工作区的 `AGENTS.md` 和 `MEMORY.md` 复制到指定目录。已有本地文件会保留。网页「设置 → Personal Agent」可查看和编辑服务端文件。用 `planner agent read AGENTS.md` 或 `planner agent read MEMORY.md` 获取当前内容。
+
+`MEMORY.md` 保存已确认的长期偏好、项目别名和写作约定。获得授权后，用 `planner agent write MEMORY.md --file PATH` 保存。基于已有内容编辑时，先用 `planner agent read MEMORY.md --json` 取得 `version`，提交时传 `--base-version VERSION`。本地文件可通过同一写命令上传。
+
+`planner overview` 按需读取当前安排与查询线索。需要原文时可用 `planner search "标题关键词" --json` 找到对象，再查看详情。
+
+`--server` 或 `PLANNER_SERVER` 可临时指定地址。
 
 ## 查找与直接操作
 
@@ -59,7 +65,7 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
 
-用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。给前置组写 `"as": "prepare"`，后续组用 `"dependsOn": ["prepare"]` 声明依赖，Planner 会按依赖顺序执行。引用先创建的对象时用 `$别名`，Planner 会补齐组依赖。同一字段的连续修改按动作顺序执行。每份意图最多 40 组和 200 个动作，创建事项时可在同一动作设置计划日和截止日。
+用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。给前置组写 `"as": "prepare"`，后续组用 `"dependsOn": ["prepare"]` 声明依赖，Planner 会按依赖顺序执行。引用先创建的对象时用 `$别名`，Planner 会补齐组依赖。同一字段的连续修改按动作顺序执行。创建事项时可在同一动作设置计划日和截止日。送审使用服务通用的 2 MB JSON 请求体上限。
 
 需要注明依据时，用 `refs` 引用已有对象，例如 `{"record":"试验观察"}`。顶层依据适用于所有组，组内依据只适用于该组。用 `planner describe --json` 查看完整 schema。
 
@@ -75,7 +81,7 @@ planner changes apply FILE_UUID --file selection.json --json
 
 ## 周回顾
 
-`planner review --help` 提供从查询到保存的命令序列。指定日期区间与主线，读取原始记录和实际结束事项。用 `recordCreate` 保存回顾 Markdown，附 `reviewPeriod`、`links` 与带修订的 `refs`。网页可检索回顾、复制正文和定位来源。
+`planner review --from YYYY-MM-DD --to YYYY-MM-DD --json` 提供该时段的结束事项和记录。先读全工作区，再按项目补查，具体写法见 [外部 Agent 的周报约定](../cli/agent-workspace/AGENTS.md#写周报)。
 
 ## 宿主机 Unix socket
 

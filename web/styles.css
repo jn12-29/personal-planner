@@ -1215,6 +1215,16 @@ kbd {
   padding: 16px;
   overflow-wrap: anywhere;
 }
+.agent-document-editor textarea {
+  width: 100%;
+  min-height: 12rem;
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+}
+.agent-document-editor pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .modal-body p {
   margin-bottom: 8px;
 }
@@ -1603,6 +1613,24 @@ kbd {
 .record-filters input,
 .record-filters select {
   max-width: min(100%, 230px);
+}
+.record-month {
+  margin: 8px 0 14px;
+}
+.record-month > h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.record-month .record-day {
+  margin: 2px 0 8px;
+}
+.record-month h4 {
+  margin: 0;
+  padding-inline-start: 16px;
+  font-size: 13px;
+}
+.record-month h4 .section-toggle {
+  color: var(--muted);
 }
 .record-day {
   margin: 10px 0 16px;

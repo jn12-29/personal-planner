@@ -18,6 +18,7 @@ const migrations = [
   new URL("./migrations/002-records.sql", import.meta.url),
   new URL("./migrations/003-change-sets.sql", import.meta.url),
   new URL("./migrations/004-home-reminders.sql", import.meta.url),
+  new URL("./migrations/005-agent-documents.sql", import.meta.url),
 ];
 export const schemaVersion = migrations.length;
 export const timeout = 5_000;
@@ -120,6 +121,23 @@ export function items(
 
 export function unpack<T>(row?: SqlRow): T | null {
   return row ? JSON.parse(String(row.body)) : null;
+}
+
+export function descendants(db: DatabaseSync, id: string): Item[] {
+  return db
+    .prepare(
+      `
+      WITH RECURSIVE branch(id) AS (
+        SELECT id FROM items WHERE parent_id = ? AND deleted_at IS NULL
+        UNION ALL
+        SELECT items.id FROM items JOIN branch ON items.parent_id = branch.id
+        WHERE deleted_at IS NULL
+      )
+      SELECT body FROM items JOIN branch USING(id)
+    `,
+    )
+    .all(id)
+    .map((row) => unpack<Item>(row)!);
 }
 
 export function childCounts(

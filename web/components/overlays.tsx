@@ -13,7 +13,7 @@ import type { PlannerRecord } from "../../shared/records.ts";
 import { localDay } from "../../shared/dates.ts";
 import { Modal, Segmented } from "./primitives.tsx";
 import { useResource } from "../resource.ts";
-import { workspace, type Pending } from "../workspace.ts";
+import { useWorkspace, workspace, type Pending } from "../workspace.ts";
 import { BranchFilter } from "./branch-filter.tsx";
 
 export function SearchPanel({
@@ -31,6 +31,7 @@ export function SearchPanel({
   timezone: string;
   openRecord: (id: string) => void;
 }) {
+  const workspaceState = useWorkspace();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("active");
   const [index, setIndex] = useState(0);
@@ -183,7 +184,8 @@ export function SearchPanel({
               />
             </label>
             <BranchFilter
-              items={workspace.snapshot().items}
+              items={workspaceState.items}
+              onOpen={() => void workspace.loadAll()}
               value={filter.item}
               change={(item) => {
                 setOffset(0);
@@ -704,7 +706,10 @@ export function Feedback({
   const [paused, setPaused] = useState(false);
   useEffect(() => {
     if (paused || value.error) return;
-    const timer = window.setTimeout(() => workspace.dismiss(), feedbackDuration);
+    const timer = window.setTimeout(
+      () => workspace.dismiss(),
+      feedbackDuration,
+    );
     return () => clearTimeout(timer);
   }, [value.id, paused, value.error]);
   return (

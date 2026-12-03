@@ -7,7 +7,7 @@ import { scenario } from "./helpers.ts";
 import { seed } from "./fixture.ts";
 import { recordPage } from "../server/records.ts";
 import {
-  memoryMarkdown,
+  overviewMarkdown,
   workspaceContext,
 } from "../server/workspace-context.ts";
 import { addDays, localDay } from "../shared/dates.ts";
@@ -21,7 +21,10 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   seed(db, 5_000, 1_000, 10_000);
   const { send } = scenario(db);
   const initial = bootstrap(db, "development", "test");
+  const plan = bootstrap(db, "development", "test", "plan");
   assert.equal(initial.items.length, 5_000);
+  assert.equal(plan.items.length, 200);
+  assert.equal(plan.revision, initial.revision);
   assert.equal(
     initial.items.filter((item) => item.attention === "now").length,
     100,
@@ -33,7 +36,8 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   const now = new Date();
   const today = localDay(now, "Asia/Shanghai");
   const waiting = initial.items.find((item) => item.attention === "now")!;
-  const far = initial.items[140];
+  const far = initial.items.find((item) => item.title === "验证事项 200")!;
+  assert.ok(!plan.items.some((item) => item.id === far.id));
   send({ kind: "wait", id: waiting.id });
   send({
     kind: "update",
@@ -47,6 +51,10 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     fields: { dueDate: addDays(today, 60) },
     base: { dueDate: null },
   });
+  const dated = bootstrap(db, "development", "test", "plan");
+  assert.ok(dated.items.some((item) => item.id === far.id));
+  assert.ok(dated.items.some((item) => item.id === waiting.id));
+  assert.deepEqual(dated.childCounts[root.id], initial.childCounts[root.id]);
   const headBeforeDraft = head(db);
   const pendingChange = randomUUID();
   loadChangeSet(db, {
@@ -73,12 +81,13 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
   const commands: number[] = [];
   const searches: number[] = [];
   const firstResponse: number[] = [];
+  const planResponse: number[] = [];
   const recordSearch: number[] = [];
   const recordPageTimes: number[] = [];
   const contextTimes: number[] = [];
   const contextSizes: number[] = [];
-  const memoryTimes: number[] = [];
-  const memorySizes: number[] = [];
+  const overviewTimes: number[] = [];
+  const overviewSizes: number[] = [];
   for (let i = 0; i < 35; i++) {
     let start = performance.now();
     const searchResult = search(db, i % 2 ? "searchable" : "文献", "active", 0);
@@ -99,6 +108,9 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     start = performance.now();
     JSON.stringify(bootstrap(db, "development", "test"));
     firstResponse.push(performance.now() - start);
+    start = performance.now();
+    JSON.stringify(bootstrap(db, "development", "test", "plan"));
+    planResponse.push(performance.now() - start);
     start = performance.now();
     const results = recordPage(db, {
       query: i % 2 ? "末尾核验 50% +" : "Measurement",
@@ -127,9 +139,9 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     contextSizes.push(Buffer.byteLength(JSON.stringify(context)));
     contextTimes.push(performance.now() - start);
     start = performance.now();
-    const text = memoryMarkdown(db, "test", { days: 30, limit: 50, now });
-    memoryTimes.push(performance.now() - start);
-    memorySizes.push(Buffer.byteLength(text));
+    const text = overviewMarkdown(db, "test", { days: 30, limit: 50, now });
+    overviewTimes.push(performance.now() - start);
+    overviewSizes.push(Buffer.byteLength(text));
     assert.match(text, /## 远期截止[\s\S]*截止.*\n/);
     assert.ok(text.includes(far.title));
     assert.ok(text.includes("独立待审文件 · 尚未应用"));
@@ -152,22 +164,26 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     commandP95Ms: p95(commands),
     searchP95Ms: p95(searches),
     bootstrapSerializeP95Ms: p95(firstResponse),
+    planSerializeP95Ms: p95(planResponse),
+    planResponseBytes: Buffer.byteLength(JSON.stringify(plan)),
+    fullResponseBytes: Buffer.byteLength(JSON.stringify(initial)),
     recordSearchP95Ms: p95(recordSearch),
     recordPageP95Ms: p95(recordPageTimes),
     contextP95Ms: p95(contextTimes),
     contextBytesMax: Math.max(...contextSizes),
-    memoryP95Ms: p95(memoryTimes),
-    memoryBytesMax: Math.max(...memorySizes),
+    overviewP95Ms: p95(overviewTimes),
+    overviewBytesMax: Math.max(...overviewSizes),
   };
   console.log("PERFORMANCE_SERVICE", JSON.stringify(numbers));
   assert.ok(numbers.commandP95Ms <= 100);
   assert.ok(numbers.searchP95Ms <= 200);
   assert.ok(numbers.bootstrapSerializeP95Ms <= 100);
+  assert.ok(numbers.planSerializeP95Ms <= 100);
   assert.ok(numbers.recordSearchP95Ms <= 200);
   assert.ok(numbers.recordPageP95Ms <= 100);
   assert.ok(numbers.contextP95Ms <= 200);
-  assert.ok(numbers.memoryBytesMax <= 24_000);
-  assert.ok(numbers.memoryP95Ms <= 200);
+  assert.ok(numbers.overviewBytesMax <= 24_000);
+  assert.ok(numbers.overviewP95Ms <= 200);
   assert.equal(getItem(db, far.id)?.dueDate, addDays(today, 60));
   db.close();
 });

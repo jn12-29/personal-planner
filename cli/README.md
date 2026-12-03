@@ -13,7 +13,8 @@ planner --version
 planner config set server http://127.0.0.1:5173
 planner doctor
 planner --help
-planner memory
+planner overview
+planner agent init ./planner-workspace
 ```
 
 Use the address you can open in your browser. From another device, use the

@@ -18,6 +18,7 @@ import {
 import {
   activeSql,
   childCounts,
+  descendants,
   getItem,
   getSeries,
   items,
@@ -174,18 +175,7 @@ export class Mutation {
   }
 
   descendants(id: string) {
-    const rows = this.db
-      .prepare(
-        `
-      WITH RECURSIVE branch(id) AS (
-        SELECT id FROM items WHERE parent_id = ? AND deleted_at IS NULL
-        UNION ALL SELECT items.id FROM items JOIN branch ON items.parent_id = branch.id WHERE deleted_at IS NULL
-      )
-      SELECT body FROM items JOIN branch USING(id)
-    `,
-      )
-      .all(id);
-    return rows.map((row) => JSON.parse(String(row.body)) as Item);
+    return descendants(this.db, id);
   }
 
   markProgress(item: Item) {

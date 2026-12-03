@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import packageInfo from "./package.json" with { type: "json" };
 import { help } from "./help.js";
@@ -47,6 +47,26 @@ function save(value) {
   renameSync(temp, configPath);
 }
 
+function initializeAgentWorkspace(path, documents) {
+  const directory = resolve(path ?? ".");
+  const created = [];
+  const existing = [];
+  mkdirSync(directory, { recursive: true });
+  for (const { name, body } of documents) {
+    try {
+      writeFileSync(join(directory, name), body, {
+        flag: "wx",
+        mode: 0o600,
+      });
+      created.push(name);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      existing.push(name);
+    }
+  }
+  return { directory, created, existing };
+}
+
 function serverOrigin(value) {
   let url;
   try {
@@ -88,8 +108,6 @@ function readChangeJson(file, label) {
   } catch {
     usage("Could not read " + label + ".");
   }
-  if (content.byteLength > 1_900_000)
-    usage(label + " must be smaller than 1.9 MB.");
   try {
     return JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(content),
@@ -169,7 +187,7 @@ async function request(origin, path, body) {
     );
   }
   if (
-    path.startsWith("/memory.md") &&
+    path.startsWith("/overview.md") &&
     response.headers.get("content-type")?.startsWith("text/markdown")
   )
     return text;
@@ -262,6 +280,7 @@ try {
       replace: { type: "boolean" },
       "draft-revision": { type: "string" },
       "base-revision": { type: "string" },
+      "base-version": { type: "string" },
     },
   });
   const [command, operation, argument, ...extra] = positionals;
@@ -292,7 +311,37 @@ try {
       values.server ?? process.env.PLANNER_SERVER ?? stored.server,
     );
     const send = (path, body) => request(origin, path, body);
-    if (command === "doctor" && !operation) {
+    if (command === "agent" && operation === "init" && !extra.length) {
+      const documents = await Promise.all(
+        ["AGENTS.md", "MEMORY.md"].map(async (name) => ({
+          name,
+          body: (await send("/documents/" + name)).body,
+        })),
+      );
+      result = initializeAgentWorkspace(argument, documents);
+    } else if (
+      command === "agent" &&
+      ["read", "write"].includes(operation) &&
+      ["AGENTS.md", "MEMORY.md"].includes(argument) &&
+      !extra.length
+    ) {
+      const path = "/documents/" + argument;
+      if (operation === "read") {
+        const document = await send(path);
+        if (values.json) result = document;
+        else process.stdout.write(document.body);
+      } else {
+        if (!values.file)
+          usage("Use planner agent write NAME --file PATH (or - for stdin).");
+        const body = readFileSync(
+          values.file === "-" ? 0 : values.file,
+          "utf8",
+        );
+        const version = values["base-version"] ?? (await send(path)).version;
+        const saved = await send(path, { body, version });
+        result = { name: saved.name, version: saved.version };
+      }
+    } else if (command === "doctor" && !operation) {
       const start = performance.now();
       const { apiVersion, mode, version } = await send("/describe");
       if (apiVersion !== 2)
@@ -417,9 +466,9 @@ try {
           if (operation === "preview") result = { ...result, identity };
         }
       } else usage("Use planner changes --help.");
-    } else if (command === "memory" && !operation) {
+    } else if (command === "overview" && !operation) {
       result = await send(
-        route("/memory.md", {
+        route("/overview.md", {
           item: values.item,
           days: values.days,
           limit: values.limit,

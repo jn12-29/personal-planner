@@ -44,9 +44,12 @@ export function api(
     db.prepare("PRAGMA schema_version").get();
     res.json({ status: "ok" });
   });
-  router.get("/bootstrap", (_req, res) =>
-    res.json(bootstrap(db, mode, packageInfo.version)),
-  );
+  router.get("/bootstrap", (req, res) => {
+    const scope = req.query.scope ?? "all";
+    if (scope !== "all" && scope !== "plan")
+      reject("BAD_QUERY", "工作区范围无效。");
+    res.json(bootstrap(db, mode, packageInfo.version, scope));
+  });
   router.get("/changes", (req, res) => {
     const epoch = idSchema.safeParse(req.query.epoch);
     if (!epoch.success) reject("BAD_QUERY", "工作区参数无效。");

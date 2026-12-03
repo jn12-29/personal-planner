@@ -26,6 +26,7 @@ export function BranchFilter({
   emptyLabel = "全部事项",
   clearLabel = "清除事项范围",
   initiallyOpen = false,
+  onOpen,
 }: {
   items: ReadonlyMap<string, ItemChoice>;
   value: string;
@@ -34,6 +35,7 @@ export function BranchFilter({
   emptyLabel?: string;
   clearLabel?: string | null;
   initiallyOpen?: boolean;
+  onOpen?: () => void;
 }) {
   const id = useId();
   const [open, setOpen] = useState(initiallyOpen);
@@ -64,7 +66,10 @@ export function BranchFilter({
         aria-expanded={open}
         aria-controls={id}
         aria-label={label}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen(!open);
+        }}
       >
         {selected
           ? title(selected)

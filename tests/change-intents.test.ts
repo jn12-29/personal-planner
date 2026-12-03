@@ -10,8 +10,6 @@ import {
 import { getItem, head } from "../server/db.ts";
 import { PlannerError } from "../server/errors.ts";
 import { getRecord } from "../server/records.ts";
-import { maxChangeGroups } from "../shared/change-sets.ts";
-import { maxAgentActions } from "../shared/commands.ts";
 import { scenario } from "./helpers.ts";
 
 test("Short intents compile names, dates, sources and cross-group aliases into reviewable changes", () => {
@@ -270,42 +268,58 @@ test("Intent dependencies run in order and sequential field edits preserve confl
   db.close();
 });
 
-test("Keyed intents reuse applied reviews and dated actions count once at the batch limit", () => {
-  const { db } = scenario();
-  const actions = Array.from({ length: maxAgentActions }, (_, index) => ({
+test("Large keyed intents can be edited, applied, retried and undone", () => {
+  const { db, create, send } = scenario();
+  const refs = Array.from({ length: 101 }, (_, index) => ({
+    item: { id: create("依据 " + index) },
+  }));
+  const actions = Array.from({ length: 242 }, (_, index) => ({
     kind: "create",
     title: "大批量事项 " + index,
     plannedDate: "2026-12-07",
     dueDate: "2026-12-09",
   }));
-  const groups = Array.from({ length: maxChangeGroups }, (_, index) => ({
-    title: "一组 " + index,
-    actions: actions.slice(index * 5, (index + 1) * 5),
-  }));
+  const first = {
+    as: "first",
+    title: "首组",
+    actions: actions.slice(0, 201),
+    refs,
+  };
+  const groups = [
+    first,
+    ...actions.slice(201).map((action, index) => ({
+      as: "group-" + index,
+      title: "分组 " + index,
+      actions: [action],
+    })),
+  ];
+  const finalGroup = groups.at(-1)!;
   const request = {
     id: randomUUID(),
     name: "batch.json",
-    intent: { key: "scheduled-batch", groups },
+    context: head(db),
+    intent: {
+      key: "scheduled-batch",
+      refs,
+      groups: [
+        ...groups.slice(0, -1),
+        { ...finalGroup, dependsOn: groups.slice(0, -1).map(({ as }) => as) },
+      ],
+    },
   };
-  assert.throws(
-    () =>
-      loadChangeIntent(db, {
-        ...request,
-        intent: {
-          groups: [
-            { ...groups[0], actions: [...groups[0].actions, actions[0]] },
-            ...groups.slice(1),
-          ],
-        },
-      }),
-    (error) =>
-      error instanceof PlannerError && error.details.code === "INVALID_INTENT",
-  );
   const staged = loadChangeIntent(db, request);
-  assert.equal(
-    staged.file.groups.flatMap(({ actions }) => actions).length,
-    maxAgentActions,
-  );
+  assert.equal(staged.file.groups.length, groups.length);
+  const draft = saveChangeDraft(db, staged.file.id, {
+    ...staged.draft,
+    edits: [
+      {
+        groupId: staged.file.groups[0].id,
+        action: 200,
+        key: "title",
+        value: "审阅时编辑的事项",
+      },
+    ],
+  });
   const context = head(db);
   const result = reviewChanges(
     db,
@@ -315,12 +329,15 @@ test("Keyed intents reuse applied reviews and dated actions count once at the ba
       commandId: randomUUID(),
       epoch: context.epoch,
       baseRevision: context.revision,
-      draftRevision: staged.draft.revision,
-      selected: staged.draft.selected,
+      draftRevision: draft.revision,
+      selected: draft.selected,
     },
     true,
   );
-  assert.equal(result.patch.items.length, maxAgentActions);
+  assert.equal(result.patch.items.length, actions.length);
+  assert.ok(
+    result.patch.items.some(({ title }) => title === "审阅时编辑的事项"),
+  );
   assert.ok(
     result.patch.items.every(
       ({ plannedDate, dueDate }) =>
@@ -348,5 +365,8 @@ test("Keyed intents reuse applied reviews and dated actions count once at the ba
       error.details.code === "COMMAND_ID_REUSED",
   );
   assert.equal(head(db).revision, result.revision);
+  assert.ok(result.undoId);
+  const undone = send({ kind: "agentUndo", targetId: result.undoId });
+  assert.equal(undone.patch.removed.length, actions.length);
   db.close();
 });

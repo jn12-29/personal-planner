@@ -11,8 +11,6 @@ import {
   periods,
   productName,
   type Item,
-  type Series,
-  type WorkspaceSettings,
 } from "../shared/model.ts";
 import { validDate, validTimezone } from "../shared/dates.ts";
 import {
@@ -26,9 +24,15 @@ import {
 } from "./db.ts";
 import { Mutation } from "./mutation.ts";
 import { allRecords } from "./records.ts";
-import { recordSchema, type PlannerRecord } from "../shared/records.ts";
+import { recordSchema } from "../shared/records.ts";
 import { allChangeSets, writeChangeSet } from "./change-sets.ts";
-import { changeSetSchema, type ChangeSet } from "../shared/change-sets.ts";
+import { changeSetSchema } from "../shared/change-sets.ts";
+import type { AgentDocumentName } from "../shared/agent-documents.ts";
+import {
+  agentDocumentsSchema,
+  exportedAgentDocuments,
+  putAgentDocument,
+} from "./agent-documents.ts";
 
 export const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
@@ -44,6 +48,7 @@ export function exportJson(db: DatabaseSync) {
       .map((row) => JSON.parse(String(row.body))),
     records: allRecords(db),
     changeSets: allChangeSets(db),
+    agentDocuments: exportedAgentDocuments(db),
   };
   return (
     JSON.stringify(
@@ -240,20 +245,14 @@ const dataSchema = z.strictObject({
   series: z.array(seriesSchema),
   records: z.array(recordSchema).default([]),
   changeSets: z.array(changeSetSchema).default([]),
+  agentDocuments: agentDocumentsSchema.default({}),
 });
 
 export function importJson(db: DatabaseSync, input: string) {
   const envelope = headerSchema.parse(JSON.parse(input));
   if (digest(JSON.stringify(envelope.data)) !== envelope.checksum)
     throw new Error("Export checksum does not match.");
-  const content: {
-    settings: WorkspaceSettings;
-    items: Item[];
-    series: Series[];
-    records: PlannerRecord[];
-    changeSets: ChangeSet[];
-    revision?: number;
-  } = dataSchema.parse(envelope.data);
+  const content = dataSchema.parse(envelope.data);
   if (
     new Set(content.items.map((item) => item.id)).size !==
       content.items.length ||
@@ -276,6 +275,8 @@ export function importJson(db: DatabaseSync, input: string) {
     for (const record of content.records)
       mutation.putRecord(record.id, record, false);
     for (const set of content.changeSets) writeChangeSet(db, set);
+    for (const [name, body] of Object.entries(content.agentDocuments))
+      putAgentDocument(db, name as AgentDocumentName, body);
     const revision = content.items.reduce(
       (max, item) => Math.max(max, item.revision),
       content.records.reduce(

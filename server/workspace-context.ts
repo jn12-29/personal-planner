@@ -115,7 +115,7 @@ const dateInfo = (i: Item) =>
     .filter(Boolean)
     .join(" · ");
 
-export function memoryMarkdown(
+export function overviewMarkdown(
   db: DatabaseSync,
   version: string,
   options: {
@@ -127,7 +127,7 @@ export function memoryMarkdown(
 ) {
   db.exec("BEGIN");
   try {
-    const result = renderMemory(db, version, options);
+    const result = renderOverview(db, version, options);
     db.exec("COMMIT");
     return result;
   } catch (error) {
@@ -136,7 +136,7 @@ export function memoryMarkdown(
   }
 }
 
-function renderMemory(
+function renderOverview(
   db: DatabaseSync,
   version: string,
   {
@@ -171,7 +171,7 @@ function renderMemory(
     ? allActive.filter((item) => focused.has(item.id))
     : allActive;
   const output = [
-    "# Personal Planner · memory.md",
+    "# Personal Planner · overview.md",
     "",
     `生成 ${now.toISOString()} · ${today} · ${timezone} · v${version}`,
     `工作区修订 ${revision}`,

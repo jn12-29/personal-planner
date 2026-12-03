@@ -8,15 +8,20 @@ import {
   migrate,
   openDatabase,
   putSettings,
+  schemaVersion,
   versionOf,
 } from "../server/db.ts";
 import { digest, exportJson, importJson } from "../server/export.ts";
 import { getRecord, recordPage } from "../server/records.ts";
 import {
-  memoryMarkdown,
+  overviewMarkdown,
   workspaceContext,
 } from "../server/workspace-context.ts";
 import { scenario } from "./helpers.ts";
+import {
+  getAgentDocument,
+  putAgentDocument,
+} from "../server/agent-documents.ts";
 
 test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through migration, linkage, undo and export", () => {
   const db = openDatabase(":memory:");
@@ -33,7 +38,7 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
     JSON.stringify({ timezone: "Asia/Shanghai", theme: "system" }),
   );
   migrate(db);
-  assert.equal(versionOf(db), 4);
+  assert.equal(versionOf(db), schemaVersion);
   assert.equal(head(db).epoch, epoch);
   const { create, send } = scenario(db);
   const legacy = create("仍是旧的待整理事项");
@@ -97,18 +102,18 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   assert.equal(scoped.children[0].item.id, task);
   assert.equal(scoped.records.rows[0].id, id);
   assert.equal(scoped.records.rows[0].truncated, true);
-  const memoryOptions = {
+  const overviewOptions = {
     days: 7,
     limit: 4,
     now: new Date("2026-12-01T04:00:00Z"),
   };
-  const markdown = memoryMarkdown(db, "test", memoryOptions);
+  const markdown = overviewMarkdown(db, "test", overviewOptions);
   assert.match(markdown, /Asia\/Shanghai/);
   assert.match(markdown, /研究计划 \/ 检查实验结果/);
   assert.match(markdown, /仍是旧的待整理事项/);
   assert.match(markdown, /原始记录 \+ 过滤符号 %/);
-  const focused = memoryMarkdown(db, "test", {
-    ...memoryOptions,
+  const focused = overviewMarkdown(db, "test", {
+    ...overviewOptions,
     itemId: task,
   });
   assert.match(focused, /范围 研究计划 \/ 检查实验结果/);
@@ -130,20 +135,24 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   assert.equal(getRecord(db, id)?.links[0].itemId, root);
   send({ kind: "restore", id: root });
   const restored = openDatabase(":memory:");
+  const memo = "# 周报写作约定\n保留原文与日期。\n";
+  putAgentDocument(db, "MEMORY.md", memo);
   const content = JSON.parse(exportJson(db));
   importJson(restored, JSON.stringify(content));
   assert.equal(getRecord(restored, id)?.body, original);
   assert.equal(getRecord(restored, id)?.links[0].itemId, root);
   assert.notEqual(head(restored).epoch, epoch);
+  assert.equal(getAgentDocument(restored, "MEMORY.md").body, memo);
   const old = openDatabase(":memory:");
   delete content.data.records;
   delete content.data.changeSets;
+  delete content.data.agentDocuments;
   delete content.data.revision;
   content.version = 1;
   content.schemaVersion = 1;
   content.checksum = digest(JSON.stringify(content.data));
   importJson(old, JSON.stringify(content));
-  assert.equal(versionOf(old), 4);
+  assert.equal(versionOf(old), schemaVersion);
   assert.equal(getRecord(old, id), null);
   send({ kind: "trash", id: root });
   send({ kind: "permanent", id: root });

@@ -60,7 +60,6 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     const help = (await run(executable, ["apply", "--help"], cliOptions))
       .stdout;
     assert.match(help, /exact|same file and commandId/);
-
     host = await serve(config, options);
     const origin = host.origin;
     assert.equal(
@@ -70,12 +69,73 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     const connection = await cli("config", "set", "server", origin);
     await install();
     assert.deepEqual(await cli("config", "show"), connection);
+
+    const agentDirectory = join(storage.directory, "agent-workspace");
+    assert.deepEqual((await cli("agent", "init", agentDirectory)).created, [
+      "AGENTS.md",
+      "MEMORY.md",
+    ]);
+    const guide = await readFile(join(agentDirectory, "AGENTS.md"), "utf8");
+    assert.match(guide, /planner review --from/);
+    const memo = "# 用户备忘\n周报按主线归纳。\n";
+    const memoPath = join(agentDirectory, "MEMORY.md");
+    await writeFile(memoPath, memo);
+    assert.deepEqual((await cli("agent", "init", agentDirectory)).existing, [
+      "AGENTS.md",
+      "MEMORY.md",
+    ]);
+    assert.equal(
+      await readFile(join(agentDirectory, "MEMORY.md"), "utf8"),
+      memo,
+    );
+    assert.equal(
+      await readFile(join(agentDirectory, "AGENTS.md"), "utf8"),
+      guide,
+    );
+    const baseline = await cli("agent", "read", "MEMORY.md", "--json");
+    const documentPath = origin + "/api/agent/v2/documents/MEMORY.md";
+    assert.equal(
+      (
+        await fetch(documentPath, {
+          method: "POST",
+          headers: {
+            Origin: "https://unlisted.example",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ body: memo, version: baseline.version }),
+        })
+      ).status,
+      403,
+    );
+    await cli(
+      "agent",
+      "write",
+      "MEMORY.md",
+      "--file",
+      memoPath,
+      "--base-version",
+      baseline.version,
+    );
+    assert.equal(
+      (await run(executable, ["agent", "read", "MEMORY.md"], cliOptions))
+        .stdout,
+      memo,
+    );
+    const freshDirectory = join(storage.directory, "fresh-agent-workspace");
+    await cli("agent", "init", freshDirectory);
+    assert.equal(
+      await readFile(join(freshDirectory, "MEMORY.md"), "utf8"),
+      memo,
+    );
     const doctor = await cli("doctor");
     assert.equal(doctor.mode, "production");
     assert.equal(doctor.apiVersion, 2);
     assert.equal(doctor.cliVersion, packageInfo.version);
     assert.equal(doctor.serverVersion, packageInfo.version);
     const describe = await cli("describe", "--json");
+    assert.ok(
+      describe.reads.includes("/api/agent/v2/overview.md?days=7|30&item=UUID"),
+    );
     assert.equal(describe.writes.apply.path, "/api/agent/v2/apply");
     assert.equal(
       describe.writes.changesLoad.path,
@@ -165,15 +225,56 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       (await cli("record", "list", "--scope", "home")).rows[0].id,
       recordId,
     );
-    const memory = await fetch(origin + "/api/agent/v2/memory.md");
-    assert.match(memory.headers.get("content-type") ?? "", /^text\/markdown/);
-    assert.equal(memory.headers.get("cache-control"), "no-store");
-    const summary = await memory.text();
-    const cliSummary = (await run(executable, ["memory"], cliOptions)).stdout;
+    const overview = await fetch(origin + "/api/agent/v2/overview.md");
+    assert.match(overview.headers.get("content-type") ?? "", /^text\/markdown/);
+    assert.equal(overview.headers.get("cache-control"), "no-store");
+    const summary = await overview.text();
+    const cliSummary = (await run(executable, ["overview"], cliOptions)).stdout;
     for (const text of [summary, cliSummary]) {
+      assert.match(text, /# Personal Planner · overview\.md/);
       assert.match(text, /待整理的实验现象/);
       assert.ok(!text.includes(recordId));
     }
+    const original = "补记的实验观察\n" + "证据。".repeat(500) + "正文尾部";
+    const late = await cli("record", "add", original, "--date", "2001-01-02");
+    const secondNote = await cli(
+      "record",
+      "add",
+      "另一条补记",
+      "--date",
+      "2001-01-03",
+    );
+    const weekArgs = [
+      "--from",
+      "2001-01-01",
+      "--to",
+      "2001-01-07",
+      "--limit",
+      "1",
+    ];
+    const first = await cli("review", ...weekArgs);
+    assert.equal(first.timezone, "UTC");
+    assert.equal(first.nextOffset, 1);
+    const second = await cli(
+      "review",
+      ...weekArgs,
+      "--offset",
+      String(first.nextOffset),
+    );
+    assert.equal(second.nextOffset, null);
+    const reportRecords = [...first.records.rows, ...second.records.rows];
+    assert.deepEqual(
+      new Set(reportRecords.map(({ id }) => id)),
+      new Set([late.patch.records[0].id, secondNote.patch.records[0].id]),
+    );
+    assert.equal(
+      reportRecords.find(({ id }) => id === late.patch.records[0].id).truncated,
+      true,
+    );
+    assert.equal(
+      (await cli("record", "show", late.patch.records[0].id)).body,
+      original,
+    );
     const before = await cli("workspace", "active", "--limit", "1");
     const intent = {
       title: "Draft from an independent machine",
@@ -288,7 +389,8 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       "/",
       "/api/agent/v2/describe",
       "/api/agent/v2/workspace",
-      "/api/agent/v2/memory.md",
+      "/api/agent/v2/overview.md",
+      "/api/agent/v2/documents/MEMORY.md",
     ]) {
       const rejected: Response = await fetch(host.origin + path, {
         headers: { "X-Forwarded-For": "100.64.0.2" },

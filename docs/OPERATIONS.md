@@ -143,6 +143,10 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 ## GitHub Release
 
+改动交付前运行 `npm run check:update`。脚本只读检查版本、远端分支和 Verify、本机 CLI、生产服务与最近快照，以及 Tag 和 Release 附件。GitHub 检查使用 `gh`。部署检查对照 launchd 启动时间和源码修改时间，并比对生产入口实际提供的网页资源。使用 `-- --config PATH` 可指定自定义生产配置。
+
+脚本按最近版本 Tag 以来的改动提示需核对的文档。用 `npm run check:update -- --base REF` 可指定比较基线。交付时核对说明中的命令和行为，并以本轮实际测试结果为准。是否公开发行以本次任务目标为准。
+
 ### 版本管理
 
 维护者在准备发布时选择 SemVer。兼容的修复升 patch，兼容的新功能升 minor，破坏兼容性的变更升 major。预发行使用 `X.Y.Z-rc.N`。

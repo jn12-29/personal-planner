@@ -2,7 +2,7 @@ import { recordHeading } from "../shared/model.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual as equal } from "node:util";
-import { agentActionSchema, maxAgentActions } from "../shared/commands.ts";
+import { agentActionSchema } from "../shared/commands.ts";
 import {
   dateFields,
   labels,
@@ -68,31 +68,48 @@ function requireOpen(db: DatabaseSync, id: string) {
   return set;
 }
 
-export function dependencies<
+export function changeGroupOrder<
   Group extends Pick<ChangeGroup, "id" | "dependsOn">,
->(file: { groups: Group[] }, selected: string[]) {
-  const map = new Map(file.groups.map((group) => [group.id, group]));
+>(file: { groups: Group[] }) {
+  const map = new Map(
+    file.groups.map((group, position) => [group.id, { group, position }]),
+  );
   if (map.size !== file.groups.length)
     reject("CHANGE_GROUP", "变更组 ID 重复。");
-  for (const id of selected)
-    if (!map.has(id)) reject("CHANGE_SELECTION", "找不到选中的变更组。");
-  const visiting = new Set<string>(),
-    added = new Set<string>();
-  const groups: Group[] = [];
-  function visit(id: string) {
-    if (added.has(id)) return;
-    const group = map.get(id);
-    if (!group) reject("CHANGE_DEPENDENCY", "缺少依赖的变更组。");
-    if (visiting.has(id)) reject("CHANGE_DEPENDENCY", "变更组的依赖不能成环。");
-    visiting.add(id);
-    for (const dep of group.dependsOn) visit(dep);
-    visiting.delete(id);
-    added.add(id);
-    groups.push(group);
-  }
-  for (const group of file.groups)
-    if (selected.includes(group.id)) visit(group.id);
-  return groups;
+  return (selected: string[]) => {
+    const roots = Array.from(new Set(selected), (id) => {
+      const entry = map.get(id);
+      if (!entry) reject("CHANGE_SELECTION", "找不到选中的变更组。");
+      return entry;
+    }).sort((a, b) => a.position - b.position);
+    const visiting = new Set<string>();
+    const added = new Set<string>();
+    const groups: Group[] = [];
+    for (const { group } of roots) {
+      if (added.has(group.id)) continue;
+      const stack = [{ group, dependencyIndex: 0 }];
+      visiting.add(group.id);
+      while (stack.length) {
+        const frame = stack.at(-1)!;
+        const dependency = frame.group.dependsOn[frame.dependencyIndex++];
+        if (dependency === undefined) {
+          stack.pop();
+          visiting.delete(frame.group.id);
+          added.add(frame.group.id);
+          groups.push(frame.group);
+          continue;
+        }
+        if (added.has(dependency)) continue;
+        if (visiting.has(dependency))
+          reject("CHANGE_DEPENDENCY", "变更组的依赖不能成环。");
+        const entry = map.get(dependency);
+        if (!entry) reject("CHANGE_DEPENDENCY", "缺少依赖的变更组。");
+        visiting.add(dependency);
+        stack.push({ group: entry.group, dependencyIndex: 0 });
+      }
+    }
+    return groups;
+  };
 }
 
 function checkSources(
@@ -250,13 +267,14 @@ export function loadChangeSet(
   const open = activeChangeSet(db);
   if (open && !replace)
     conflict("CHANGE_ALREADY_OPEN", "已有一份待审阅文件，可先处理或显式替换。");
-  const before = inspectChangeFile(db, file);
-  const risky = riskyGroups(file, before);
+  const order = changeGroupOrder(file);
+  const before = inspectChangeFile(db, file, order);
+  const excluded = riskyGroups(file, before);
+  for (const group of order(file.groups.map(({ id }) => id))) {
+    if (group.dependsOn.some((id) => excluded.has(id))) excluded.add(group.id);
+  }
   const selected = file.groups
-    .filter(
-      (group) =>
-        !dependencies(file, [group.id]).some(({ id }) => risky.has(id)),
-    )
+    .filter(({ id }) => !excluded.has(id))
     .map((group) => group.id);
   const set: ChangeSet = {
     name,
@@ -275,17 +293,16 @@ export function loadChangeSet(
   return set;
 }
 
-function inspectChangeFile(db: DatabaseSync, file: ChangeFile) {
+function inspectChangeFile(
+  db: DatabaseSync,
+  file: ChangeFile,
+  order: (selected: string[]) => ChangeGroup[],
+) {
   const now = head(db);
-  if (
-    file.groups.reduce((sum, group) => sum + group.actions.length, 0) >
-    maxAgentActions
-  )
-    reject("INVALID_CHANGE_FILE", `一份文件最多有 ${maxAgentActions} 个操作。`);
   checkSources(db, file, file.groups);
   const before: ChangeSet["before"] = {};
   for (const group of file.groups) {
-    const resolved = dependencies(file, [group.id]);
+    const resolved = order([group.id]);
     const originalActions = resolved.flatMap((value) => value.actions);
     try {
       const { log } = inspect(
@@ -322,7 +339,7 @@ export function saveChangeDraft(db: DatabaseSync, id: string, input: unknown) {
     conflict("DRAFT_CHANGED", "另一台设备刚修改了审阅草稿，请重新读取。");
   if (set.file.epoch !== head(db).epoch)
     conflict("WORKSPACE_RESET", "工作区已恢复。");
-  dependencies(set.file, next.selected);
+  changeGroupOrder(set.file)(next.selected);
   const groups = new Map(set.file.groups.map((group) => [group.id, group]));
   const edits = new Set<string>();
   for (const edit of next.edits) {
@@ -464,6 +481,7 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
 export function changeView(db: DatabaseSync, set: ChangeSet) {
   const { before, loadHash: _loadHash, ...visible } = set;
   const risky = riskyGroups(set.file, before);
+  const order = changeGroupOrder(set.file);
   const groups = set.file.groups.map((group) => {
     const members = group.actions.map((action, index) => {
       const current = entity(db, action);
@@ -510,7 +528,7 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
       title: group.title,
       reason: group.reason,
       dependsOn: group.dependsOn,
-      required: dependencies(set.file, [group.id]).map((value) => value.id),
+      required: order([group.id]).map(({ id }) => id),
       risky: risky.has(group.id),
       members,
       final,
@@ -542,7 +560,7 @@ function actionTargets(action: AgentAction): string[] {
 }
 
 function reviewPlan(db: DatabaseSync, set: ChangeSet, selected: string[]) {
-  const resolved = dependencies(set.file, selected);
+  const resolved = changeGroupOrder(set.file)(selected);
   const compiled = new Map(
     resolved.map((group) => [group.id, compile(db, group, set.draft.edits)]),
   );
@@ -572,16 +590,12 @@ function reviewPlan(db: DatabaseSync, set: ChangeSet, selected: string[]) {
         }
         edges.get(group.id)!.add(owner);
       }
-  const plan = dependencies(
-    {
-      ...set.file,
-      groups: set.file.groups.map((group) => ({
-        ...group,
-        dependsOn: [...(edges.get(group.id) ?? group.dependsOn)],
-      })),
-    },
-    selected,
-  );
+  const plan = changeGroupOrder({
+    groups: set.file.groups.map((group) => ({
+      ...group,
+      dependsOn: [...(edges.get(group.id) ?? group.dependsOn)],
+    })),
+  })(selected);
   return plan.map((group) => ({ group, actions: compiled.get(group.id)! }));
 }
 

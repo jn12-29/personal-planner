@@ -52,7 +52,11 @@ import {
 import { Rows } from "./components/row.tsx";
 import { attentionRows, eventsFor, reminders } from "./selectors.ts";
 import { useResource } from "./resource.ts";
-import { InboxRecords, Records } from "./components/records.tsx";
+import {
+  InboxRecords,
+  Records,
+  recordDatePreferencesKey,
+} from "./components/records.tsx";
 import { Timeline } from "./components/timeline.tsx";
 import { BranchFilter } from "./components/branch-filter.tsx";
 
@@ -123,7 +127,7 @@ export function Plan({
   openRecord: (id: string) => void;
 }) {
   const [added, setAdded] = useState<Attention | null>(null);
-  const [folded, setFolded] = useState<Attention[]>(() => {
+  const [folded, setFolded] = useState<(Attention | "records")[]>(() => {
     try {
       return JSON.parse(localStorage.getItem("xu-plan-folded") ?? "[]");
     } catch {
@@ -137,6 +141,13 @@ export function Plan({
       // Continue using the preference in memory.
     }
   }, [folded]);
+  function toggleFolded(section: Attention | "records") {
+    setFolded((previous) =>
+      previous.includes(section)
+        ? previous.filter((key) => key !== section)
+        : [...previous, section],
+    );
+  }
   const allGroups = useMemo(
     () => ({
       inbox: attentionRows(items, "inbox"),
@@ -177,11 +188,7 @@ export function Plan({
     const visible = name === "later" ? laterWithoutReminders : itemsInGroup;
     const open = name === "later" ? later : !folded.includes(name);
     const toggle = () =>
-      name === "later"
-        ? setLater(!later)
-        : setFolded(
-            open ? [...folded, name] : folded.filter((key) => key !== name),
-          );
+      name === "later" ? setLater(!later) : toggleFolded(name);
     return (
       <Section
         title={name === "inbox" ? "待整理事项" : labels.attention[name]}
@@ -210,6 +217,16 @@ export function Plan({
         <InboxRecords
           timezone={timezone}
           open={openRecord}
+          inboxRecords={
+            <Section
+              title="待整理记录"
+              count={recordCount}
+              open={!folded.includes("records")}
+              toggle={() => toggleFolded("records")}
+            >
+              <Records scope="inbox" timezone={timezone} open={openRecord} />
+            </Section>
+          }
           inboxItems={group(
             "inbox",
             recordCount ? "暂无待整理事项。" : "暂无待整理事项。新想法随时记。",
@@ -918,6 +935,11 @@ export function History({
       : "/history?scope=" + scope + "&days=" + days + "&offset=" + offset,
     revision,
   );
+  const total = state.data?.total;
+  useEffect(() => {
+    if (offset && total !== undefined && offset >= total)
+      setOffset(Math.max(0, Math.floor((total - 1) / 50) * 50));
+  }, [offset, total]);
   const records = new Map<string, ResultRow[]>();
   for (const result of state.data?.rows ?? []) {
     const timestamp =
@@ -1114,6 +1136,7 @@ export function Review({
         </label>
         <BranchFilter
           items={items}
+          onOpen={() => void workspace.loadAll()}
           value={range.item}
           change={(item) => {
             setRange({ ...range, item });
@@ -1408,6 +1431,7 @@ export function SettingsView({
             if (await workspace.clearLocal()) {
               localStorage.removeItem("xu-view-preferences");
               localStorage.removeItem("xu-plan-folded");
+              localStorage.removeItem(recordDatePreferencesKey);
               setClear(false);
               workspace.feedback("已清除本机数据");
             }

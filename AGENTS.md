@@ -2,9 +2,10 @@
 
 - 以 [产品规格](design/PRODUCT_SPEC.md) 为行为与验收依据。
 - `web/` 负责界面和离线队列，`shared/` 定义命令与类型，`server/` 负责访问控制与事务，`cli/` 是独立客户端。代码、注释和标识符使用英文。
-- 操作规划数据从 `planner --help` 和 `planner memory` 开始。获得送审授权后，用 `planner changes load` 直接暂存短 JSON 意图。 [Agent 接入](docs/AGENT_GUIDE.md)
+- 操作规划数据用 `planner --help` 查命令。可用 `planner overview` 快速了解当前安排。获得送审授权后，用 `planner changes load` 暂存短 JSON 意图。 [Agent 接入](docs/AGENT_GUIDE.md)
 - 开发和测试使用隔离数据。生产配置、数据库和快照保存在仓库外。更新生产前创建快照，切换后验证原地址。生产部署、GitHub 发布和仓库公开分别遵循相应授权。 [运维](docs/OPERATIONS.md)
 - 用 `npm ci` 安装依赖。改动后运行 `npm run typecheck`、`npm run lint` 和 `npm test`，浏览器变更运行 `npm run test:e2e`。记录实测结果。 [贡献指南](CONTRIBUTING.md) · [验收](docs/ACCEPTANCE.md)
+- 每次修改项目后，在交付前运行 `npm run check:update`，核对版本、远端提交、Verify、本机 CLI、部署、备份、Release 及相关文档。检查文档中的命令、配置和行为是否与本轮改动一致，按任务授权处理待更新项，并报告实际测试结果或未确认的状态。
 
 ## 用 Computer Use 验证页面
 
