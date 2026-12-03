@@ -160,26 +160,32 @@ async function dragPointer(
   if (touch) await touchPointer("pointerup", end);
   else await page.mouse.up();
 }
+const activateControl = (target: Locator) =>
+  test.info().project.use.hasTouch ? target.tap() : target.click();
+
+const createFromCapture = (page: Page) =>
+  activateControl(
+    page
+      .locator(".capture-alternatives")
+      .getByRole("button", { name: "新建事项", exact: true }),
+  );
+
 async function capture(page: Page, title: string, name = "快速记录") {
   const input = page.getByRole("textbox", { name, exact: true });
   await input.fill(title);
-  if (name === "快速记录")
-    await page
-      .locator(".capture-alternatives")
-      .getByRole("button", { name: "新建事项", exact: true })
-      .click();
+  if (name === "快速记录") await createFromCapture(page);
   else await input.press("Enter");
 }
 async function detail(page: Page, title: string, itemRow = row(page, title)) {
   const direct = itemRow.getByRole("button", {
     name: "查看 " + title + " 详情",
   });
-  if (await direct.isVisible()) await direct.click();
+  if (await direct.isVisible()) await activateControl(direct);
   else {
-    await itemRow.locator("summary").first().click();
-    await itemRow
-      .getByRole("button", { name: "查看详情", exact: true })
-      .click();
+    await activateControl(itemRow.locator("summary").first());
+    await activateControl(
+      itemRow.getByRole("button", { name: "查看详情", exact: true }),
+    );
   }
   await expect(
     page.getByRole("complementary", { name: "事项详情" }),
@@ -235,17 +241,17 @@ test.describe("Personal Agent", () => {
       data: { preview: false, undoId: batch.commandId },
     });
     await expect(row(page, "想想周末安排")).toHaveCount(0);
-    await nav(page, "规划").click();
+    await activateControl(nav(page, "规划"));
     await expect(row(page, "列出周末计划")).toBeVisible();
-    await nav(page, "历史").click();
-    await page.getByRole("button", { name: "Agent 活动" }).click();
+    await activateControl(nav(page, "历史"));
+    await activateControl(page.getByRole("button", { name: "Agent 活动" }));
     await expect(
       page.getByRole("heading", { name: "整理周末安排" }),
     ).toBeVisible();
-    await page.getByText("涉及 1 项", { exact: true }).click();
+    await activateControl(page.getByText("涉及 1 项", { exact: true }));
     await expect(page.getByText("列出周末计划", { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("agent-activity.png") });
-    await page.getByRole("button", { name: "撤销这批修改" }).click();
+    await activateControl(page.getByRole("button", { name: "撤销这批修改" }));
     await expect(
       page.locator(".agent-activity").getByText("已撤销", { exact: true }),
     ).toBeVisible();
@@ -275,33 +281,36 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   await expect(input).toHaveValue("中文 IME");
   await input.press("Shift+Enter");
   await input.type("note across lines");
-  await page
-    .locator(".capture-alternatives")
-    .getByRole("button", { name: "新建事项", exact: true })
-    .click();
+  await createFromCapture(page);
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("");
   await capture(page, "English item");
   await expect(
     page.getByRole("button", { name: /2 项.*待整理/ }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /2 项.*待整理/ }).click();
+  await activateControl(page.getByRole("button", { name: /2 项.*待整理/ }));
   await expect(row(page, "中文 IME")).toBeVisible();
   await detail(page, "中文 IME");
   await expect(
     page.getByRole("textbox", { name: "备注", exact: true }),
   ).toHaveValue("note across lines");
-  await page.getByRole("button", { name: "关闭详情" }).click();
-  await row(page, "中文 IME")
-    .getByRole("button", { name: "中文 IME", exact: true })
-    .click();
+  await activateControl(page.getByRole("button", { name: "关闭详情" }));
+  await activateControl(
+    row(page, "中文 IME").getByRole("button", {
+      name: "中文 IME",
+      exact: true,
+    }),
+  );
   const editor = page.getByRole("textbox", { name: "编辑事项标题" });
   await editor.fill("草稿");
   await editor.press("Escape");
   await expect(row(page, "中文 IME")).toBeVisible();
-  await row(page, "中文 IME")
-    .getByRole("button", { name: "中文 IME", exact: true })
-    .click();
+  await activateControl(
+    row(page, "中文 IME").getByRole("button", {
+      name: "中文 IME",
+      exact: true,
+    }),
+  );
   await editor.fill("保留的中文标题");
   await editor.press("Enter");
   await expect(row(page, "保留的中文标题")).toBeVisible();
@@ -316,7 +325,9 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
         .then((v) => v.total),
     )
     .toBe(1);
-  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "搜索", exact: true }),
+  );
   await page
     .getByRole("textbox", { name: "搜索", exact: true })
     .fill("note across");
@@ -331,23 +342,29 @@ test("A01–A05 A14 A20 — capture, IME, notes, edit, search, complete, undo, r
   );
   await page.goBack();
   await expect(page.getByRole("heading", { name: "随想记" })).toBeVisible();
-  await row(page, "保留的中文标题")
-    .getByRole("button", { name: "完成 保留的中文标题" })
-    .click();
+  await activateControl(
+    row(page, "保留的中文标题").getByRole("button", {
+      name: "完成 保留的中文标题",
+    }),
+  );
   await expect(row(page, "保留的中文标题")).toHaveCount(0);
-  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "撤销", exact: true }),
+  );
   await expect(row(page, "保留的中文标题")).toBeVisible();
   await page.locator("h1").focus();
   await page.keyboard.press("Control+Shift+z");
   await expect(row(page, "保留的中文标题")).toHaveCount(0);
-  await nav(page, "历史").click();
-  await row(page, "保留的中文标题")
-    .getByRole("button", { name: "恢复 保留的中文标题" })
-    .click();
+  await activateControl(nav(page, "历史"));
+  await activateControl(
+    row(page, "保留的中文标题").getByRole("button", {
+      name: "恢复 保留的中文标题",
+    }),
+  );
   await expect(row(page, "保留的中文标题")).toHaveCount(0);
   await page.reload();
-  await nav(page, "随想记").click();
-  await journalPending(page).click();
+  await activateControl(nav(page, "随想记"));
+  await activateControl(journalPending(page));
   await expect(row(page, "保留的中文标题")).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -380,35 +397,43 @@ test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", a
   host,
 }) => {
   await ready(page, host.origin);
-  await page.getByRole("button", { name: "添加到当前" }).click();
+  await activateControl(page.getByRole("button", { name: "添加到当前" }));
   await capture(page, "Project Parent", "添加到当前");
   await detail(page, "Project Parent");
-  await page.getByRole("button", { name: "添加子事项", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "添加子事项", exact: true }),
+  );
   await capture(page, "分解工作", "添加子事项");
   await expect(
     page.getByRole("button", { name: "分解工作", exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("complementary", { name: "事项详情" })
-    .getByRole("button", { name: "完成", exact: true })
-    .click();
+  await activateControl(
+    page
+      .getByRole("complementary", { name: "事项详情" })
+      .getByRole("button", { name: "完成", exact: true }),
+  );
   await expect(
     page.getByRole("dialog", { name: "还有 1 个未完成事项" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "查看子事项", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "查看子事项", exact: true }),
+  );
   await expect(
     page.getByRole("heading", { name: "Project Parent" }),
   ).toBeVisible();
   await detail(page, "分解工作");
-  await page.getByRole("button", { name: "设为等待", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "设为等待", exact: true }),
+  );
   await expect(
     page.getByRole("button", { name: "解除等待", exact: true }),
   ).toBeVisible();
   await page.getByLabel("添加日期").selectOption("followupDate");
-  await page
-    .getByRole("complementary", { name: "事项详情" })
-    .getByRole("button", { name: "今天", exact: true })
-    .click();
+  await activateControl(
+    page
+      .getByRole("complementary", { name: "事项详情" })
+      .getByRole("button", { name: "今天", exact: true }),
+  );
   await expect
     .poll(async () =>
       (
@@ -420,50 +445,62 @@ test("A07 A09 A10 A12 A15 A16 A24 — organize, wait, date, trash and review", a
         .then((v) => v.rows[0].item.followupDate),
     )
     .toBeTruthy();
-  await page.getByRole("button", { name: "关闭详情" }).click();
-  await nav(page, "日程").click();
-  await page.getByRole("button", { name: "列表", exact: true }).click();
+  await activateControl(page.getByRole("button", { name: "关闭详情" }));
+  await activateControl(nav(page, "日程"));
+  await activateControl(
+    page.getByRole("button", { name: "列表", exact: true }),
+  );
   await expect(page.getByRole("heading", { name: /待跟进/ })).toBeVisible();
-  await page.getByRole("button", { name: "月览", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "月览", exact: true }),
+  );
   await expect(
     page.getByRole("button", { name: "月览", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await detail(page, "分解工作", row(page, "分解工作").first());
-  await page.getByRole("button", { name: "解除等待", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "解除等待", exact: true }),
+  );
   await expect(
     page.getByRole("button", { name: "设为等待", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "关闭详情" }).click();
-  await nav(page, "全部事项").click();
+  await activateControl(page.getByRole("button", { name: "关闭详情" }));
+  await activateControl(nav(page, "全部事项"));
   await detail(page, "Project Parent");
-  await page.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "移入回收站", exact: true }),
+  );
   await expect(page.getByText("将 2 项移入回收站，可恢复。")).toBeVisible();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "移入回收站", exact: true })
-    .click();
-  await nav(page, "历史").click();
-  await page.getByRole("button", { name: "回收站", exact: true }).click();
+  await activateControl(
+    page
+      .getByRole("dialog")
+      .getByRole("button", { name: "移入回收站", exact: true }),
+  );
+  await activateControl(nav(page, "历史"));
+  await activateControl(
+    page.getByRole("button", { name: "回收站", exact: true }),
+  );
   await expect(row(page, "Project Parent")).toBeVisible();
-  await page.getByRole("button", { name: "清空回收站" }).click();
+  await activateControl(page.getByRole("button", { name: "清空回收站" }));
   await expect(
     page.getByRole("dialog", { name: "永久删除 2 项？" }),
   ).toBeVisible();
   await expect(
     page.getByRole("dialog").getByRole("button", { name: "取消" }),
   ).toBeFocused();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "取消", exact: true })
-    .click();
+  await activateControl(
+    page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }),
+  );
   await expect(row(page, "Project Parent")).toBeVisible();
-  await row(page, "Project Parent")
-    .getByRole("button", { name: "恢复 Project Parent" })
-    .click();
+  await activateControl(
+    row(page, "Project Parent").getByRole("button", {
+      name: "恢复 Project Parent",
+    }),
+  );
   await expect(row(page, "Project Parent")).toHaveCount(0);
-  await page.getByRole("button", { name: "回顾最近 7 天" }).click();
+  await activateControl(page.getByRole("button", { name: "回顾最近 7 天" }));
   await expect(page.getByText("这段时间没有已结束事项。")).toBeVisible();
-  await page.getByRole("button", { name: "最近 30 日" }).click();
+  await activateControl(page.getByRole("button", { name: "最近 30 日" }));
   await expect(page.getByText("这段时间没有已结束事项。")).toBeVisible();
 });
 
@@ -487,13 +524,15 @@ test("A10 — editing a waiting item keeps it waiting until explicit completion"
   await page.goto(host.origin + "/?view=tree");
   const waitingRow = page.locator(`[data-row="${id}"]`);
   const inspector = page.getByRole("complementary", { name: "事项详情" });
-  await waitingRow.locator(".item-check").click();
+  await activateControl(waitingRow.locator(".item-check"));
   await expect(inspector).toBeVisible();
   await inspector
     .getByRole("textbox", { name: "事项标题" })
     .fill("等待审批回复");
   await inspector.getByLabel("添加日期").selectOption("plannedDate");
-  await inspector.getByRole("button", { name: "明天", exact: true }).click();
+  await activateControl(
+    inspector.getByRole("button", { name: "明天", exact: true }),
+  );
   await expect.poll(item).toMatchObject({
     title: "等待审批回复",
     plannedDate: addDays(todayIn("Asia/Shanghai"), 1),
@@ -509,14 +548,14 @@ test("A10 — editing a waiting item keeps it waiting until explicit completion"
   });
   await expect(waitingRow.locator(".pending-label")).toHaveCount(0);
 
-  await inspector.getByRole("button", { name: "关闭详情" }).click();
+  await activateControl(inspector.getByRole("button", { name: "关闭详情" }));
   await waitingRow.press("Space");
   await expect(
     inspector.getByRole("button", { name: "解除等待" }),
   ).toBeVisible();
-  await inspector
-    .getByRole("button", { name: "完成事项", exact: true })
-    .click();
+  await activateControl(
+    inspector.getByRole("button", { name: "完成事项", exact: true }),
+  );
   await expect.poll(async () => (await item()).lifecycle).toBe("done");
 });
 
@@ -529,7 +568,7 @@ test("A17 A18 — durable offline outbox, reload, reconnection and conflict reso
   await expect(
     page.getByRole("button", { name: /1 项.*待整理/ }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /1 项.*待整理/ }).click();
+  await activateControl(page.getByRole("button", { name: /1 项.*待整理/ }));
   await expect(row(page, "Existing")).toBeVisible();
   await expect
     .poll(async () =>
@@ -541,14 +580,17 @@ test("A17 A18 — durable offline outbox, reload, reconnection and conflict reso
 
   const api = "**/api/**";
   await page.route(api, (route) => route.abort("internetdisconnected"));
-  await page.getByRole("button", { name: "添加到待整理事项" }).click();
+  await activateControl(page.getByRole("button", { name: "添加到待整理事项" }));
   await capture(page, "Away", "添加到待整理");
   await expect(
     page.getByText("暂时无法连接。未同步的修改已保存在此设备。"),
   ).toBeVisible();
-  await row(page, "Existing")
-    .getByRole("button", { name: "Existing", exact: true })
-    .click();
+  await activateControl(
+    row(page, "Existing").getByRole("button", {
+      name: "Existing",
+      exact: true,
+    }),
+  );
   const edit = page.getByRole("textbox", { name: "编辑事项标题" });
   await edit.fill("本机改动");
   await edit.press("Enter");
@@ -579,19 +621,20 @@ test("A17 A18 — durable offline outbox, reload, reconnection and conflict reso
   });
   expect(incoming.ok()).toBeTruthy();
   await page.unroute(api);
-  await page.getByRole("button", { name: "重试连接" }).click();
+  await activateControl(page.getByRole("button", { name: "重试连接" }));
   await expect(page.getByText("有修改需要处理。")).toBeVisible();
-  await page.getByRole("button", { name: "查看待同步" }).click();
+  await activateControl(page.getByRole("button", { name: "查看待同步" }));
   await expect(
     page
       .getByRole("dialog", { name: "本机待同步" })
       .getByText("远端改动", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "保留本机内容" }).click();
-  await page
-    .getByRole("dialog", { name: "本机待同步" })
-    .getByRole("button", { name: "关闭", exact: true })
-    .click();
+  await activateControl(page.getByRole("button", { name: "保留本机内容" }));
+  await activateControl(
+    page
+      .getByRole("dialog", { name: "本机待同步" })
+      .getByRole("button", { name: "关闭", exact: true }),
+  );
   await expect(row(page, "本机改动")).toBeVisible();
   await expect
     .poll(async () =>
@@ -614,7 +657,7 @@ test("A21 A22 S04 — responsive rendering, reduced motion, scan and escaped tex
   host,
 }, testInfo) => {
   await ready(page, host.origin);
-  await page.getByRole("button", { name: "添加到当前" }).click();
+  await activateControl(page.getByRole("button", { name: "添加到当前" }));
   await capture(
     page,
     "很长的中英文标题 " + "wideword".repeat(25) + " <b>literal</b>",
@@ -747,18 +790,24 @@ test("A11 A13 D01 — set recurrence from details, complete, verify successor, b
 }) => {
   await ready(page, host.origin);
   await capture(page, "Weekly check");
-  await nav(page, "随想记").click();
-  await journalPending(page).click();
+  await activateControl(nav(page, "随想记"));
+  await activateControl(journalPending(page));
   await detail(page, "Weekly check");
   const panel = page.getByRole("complementary", { name: "事项详情" });
   await panel.getByLabel("添加日期").selectOption("plannedDate");
-  await panel.getByRole("button", { name: "今天", exact: true }).click();
-  await panel.locator("summary").filter({ hasText: "重复" }).click();
-  await panel.getByRole("button", { name: "设置重复", exact: true }).click();
+  await activateControl(
+    panel.getByRole("button", { name: "今天", exact: true }),
+  );
+  await activateControl(panel.locator("summary").filter({ hasText: "重复" }));
+  await activateControl(
+    panel.getByRole("button", { name: "设置重复", exact: true }),
+  );
   await expect(
     panel.getByRole("button", { name: "停止重复", exact: true }),
   ).toBeVisible();
-  await panel.getByRole("button", { name: "完成", exact: true }).click();
+  await activateControl(
+    panel.getByRole("button", { name: "完成", exact: true }),
+  );
   await expect(page.getByText(/已完成；下次/)).toBeVisible();
   let boot = await (
     await page.request.get(host.origin + "/api/bootstrap")
@@ -769,12 +818,18 @@ test("A11 A13 D01 — set recurrence from details, complete, verify successor, b
     attention: "none",
     recurrence: { period: "week" },
   });
-  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "撤销", exact: true }),
+  );
   await expect(row(page, "Weekly check")).toBeVisible();
   boot = await (await page.request.get(host.origin + "/api/bootstrap")).json();
   expect(boot.items[0].attention).toBe("inbox");
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "立即备份", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "设置", exact: true }),
+  );
+  await activateControl(
+    page.getByRole("button", { name: "立即备份", exact: true }),
+  );
   await expect(page.getByText(/最近一次备份：/)).toBeVisible();
   expect(
     (await (await page.request.get(host.origin + "/api/backup")).json())
@@ -825,7 +880,7 @@ test("visual evidence — isolated workspace rendered in light, dark and details
     inspector.getByRole("textbox", { name: "事项标题" }),
   ).toHaveValue("校对发布清单");
   await screenshot("detail.png");
-  await page.getByRole("button", { name: "关闭详情" }).click();
+  await activateControl(page.getByRole("button", { name: "关闭详情" }));
   await expect(inspector).toHaveCount(0);
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await expect
@@ -838,10 +893,12 @@ test("visual evidence — isolated workspace rendered in light, dark and details
     )
     .toBe("#161917");
   await screenshot("plan-dark.png");
-  await nav(page, "全部事项").click();
+  await activateControl(nav(page, "全部事项"));
   await expect(page.getByRole("heading", { name: "全部事项" })).toBeVisible();
   await screenshot("tree.png");
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "设置", exact: true }),
+  );
   await expect(
     page.locator(".settings").getByText(/Personal Planner/),
   ).toBeVisible();
@@ -1390,16 +1447,16 @@ test("D04 — stale browser outbox survives a workspace replacement and asks bef
   db.prepare("UPDATE meta SET epoch = ? WHERE id = 1").run(randomUUID());
   db.close();
   await page.unroute(block);
-  await page.getByRole("button", { name: "重试连接" }).click();
+  await activateControl(page.getByRole("button", { name: "重试连接" }));
   await expect(page.getByText("有修改需要处理。")).toBeVisible();
   expect(
     (await (await page.request.get(host.origin + "/api/bootstrap")).json())
       .items,
   ).toHaveLength(0);
-  await page.getByRole("button", { name: "查看待同步" }).click();
+  await activateControl(page.getByRole("button", { name: "查看待同步" }));
   const queue = page.getByRole("dialog", { name: "本机待同步" });
   await expect(queue.getByText("保留的离线草稿")).toBeVisible();
-  await queue.getByRole("button", { name: "确认重试" }).click();
+  await activateControl(queue.getByRole("button", { name: "确认重试" }));
   await expect
     .poll(async () =>
       (await page.request.get(host.origin + "/api/bootstrap"))
@@ -1832,9 +1889,11 @@ test("A12 — month agenda follows the visible month and date edits", async ({
   );
   expect(response.ok(), await response.text()).toBeTruthy();
   await page.reload();
-  await nav(page, "日程").click();
-  await page.getByRole("button", { name: "月览", exact: true }).click();
-  await page.locator(`[data-calendar-date="${day}"]`).click();
+  await activateControl(nav(page, "日程"));
+  await activateControl(
+    page.getByRole("button", { name: "月览", exact: true }),
+  );
+  await activateControl(page.locator(`[data-calendar-date="${day}"]`));
   const agenda = page.locator(".month-agenda");
   const dates = () =>
     agenda
@@ -1849,25 +1908,24 @@ test("A12 — month agenda follows the visible month and date edits", async ({
   await expect(row(page, "月中计划")).toHaveCount(1);
   await expect(row(page, "下月计划")).toHaveCount(0);
   expect(await dates()).toEqual([day, later]);
-  await page.locator(`[data-calendar-date="${later}"]`).click();
+  await activateControl(page.locator(`[data-calendar-date="${later}"]`));
   await expect(row(page, "月初计划")).toHaveCount(1);
   await expect(row(page, "月中计划")).toHaveCount(2);
   expect(await dates()).toEqual([day, later]);
 
-  await page.getByRole("button", { name: "下一段日期" }).click();
+  await activateControl(page.getByRole("button", { name: "下一段日期" }));
   await expect(
     agenda.getByRole("button", { name: "下月计划", exact: true }),
   ).toBeVisible();
   expect(await dates()).toEqual([next]);
-  await agenda
-    .locator("[data-row]")
-    .getByRole("button", { name: "计划 " + next })
-    .click();
+  await activateControl(
+    agenda.locator("[data-row]").getByRole("button", { name: "计划 " + next }),
+  );
   const editor = page.getByRole("dialog", { name: "调整日期" });
   await editor.getByLabel("计划日", { exact: true }).fill(later);
   await editor.getByLabel("计划日", { exact: true }).press("Enter");
   await expect(agenda.getByText("这个月没有已安排事项。")).toBeVisible();
-  await page.getByRole("button", { name: "上一段日期" }).click();
+  await activateControl(page.getByRole("button", { name: "上一段日期" }));
   await expect(
     agenda.getByRole("button", { name: "下月计划", exact: true }),
   ).toBeVisible();
@@ -2212,7 +2270,7 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
   });
   expect(updated.ok()).toBeTruthy();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await nav(page, "日程").click();
+  await activateControl(nav(page, "日程"));
   await expect(
     page.getByRole("button", { name: "时间线", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -2222,7 +2280,7 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
   await expect(marker).toBeVisible();
   const overflow = page.locator(".timeline-overflow summary").first();
   await expect(overflow).toHaveText(/另有 [34] 项/);
-  await overflow.click();
+  await activateControl(overflow);
   await expect(
     page.getByRole("button", { name: new RegExp(`同日测试 4.*${today}`) }),
   ).toBeVisible();
@@ -2233,33 +2291,38 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
   await page
     .getByRole("combobox", { name: "主线", exact: true })
     .selectOption("");
-  await page
-    .locator(".timeline-aux summary")
-    .filter({ hasText: futureDay.slice(0, 7) })
-    .click();
+  await activateControl(
+    page
+      .locator(".timeline-aux summary")
+      .filter({ hasText: futureDay.slice(0, 7) }),
+  );
   await expect(
     page.getByRole("button", { name: new RegExp(`跨年安排.*${futureDay}`) }),
   ).toBeVisible();
-  await page
-    .locator(".timeline-aux summary")
-    .filter({ hasText: "待定日期" })
-    .click();
+  await activateControl(
+    page.locator(".timeline-aux summary").filter({ hasText: "待定日期" }),
+  );
   await expect(
     page.getByRole("button", { name: pending.title, exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "30 日", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "30 日", exact: true }),
+  );
   await expect(marker).toBeVisible();
-  await page.getByRole("button", { name: "7 日", exact: true }).click();
+  await activateControl(
+    page.getByRole("button", { name: "7 日", exact: true }),
+  );
   await page.screenshot({
     path: testInfo.outputPath("timeline.png"),
     animations: "disabled",
   });
-  await marker.click();
-  await page.getByRole("button", { name: "调整计划日", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "清除", exact: true })
-    .click();
+  await activateControl(marker);
+  await activateControl(
+    page.getByRole("button", { name: "调整计划日", exact: true }),
+  );
+  await activateControl(
+    page.getByRole("dialog").getByRole("button", { name: "清除", exact: true }),
+  );
   const currentItem = async () =>
     (await boot()).items.find((item: { id: string }) => item.id === id);
   await expect.poll(async () => (await currentItem()).plannedDate).toBeNull();
@@ -2602,35 +2665,35 @@ for (const [latency, interrupted] of [
     await expect(preview.locator("summary").first()).toHaveText(
       /时间线预览 · 2 项/,
     );
-    await preview.locator("summary").first().click();
+    await activateControl(preview.locator("summary").first());
     await expect(
       preview.getByText(new RegExp("拟应用 第二条主线.*" + proposed)),
     ).toBeVisible();
-    await current.click();
+    await activateControl(current);
     await expect(
       preview.getByText(new RegExp("当前 第一条主线.*" + oldPlan)),
     ).toBeVisible();
     await expect(onlyChanges).toHaveAttribute("aria-pressed", "true");
     await expect(unchanged).toHaveCount(0);
     if (latency === 0) {
-      await all.click();
+      await activateControl(all);
       await expect(unchanged).toBeVisible();
       await expect(meetingDate(oldPlan, "计划日")).toBeVisible();
-      await proposedPane.click();
+      await activateControl(proposedPane);
       await expect(unchanged).toBeVisible();
       await expect(meetingDate(proposed, "计划日")).toBeVisible();
-      await onlyChanges.click();
+      await activateControl(onlyChanges);
       await expect(unchanged).toHaveCount(0);
-      await all.click();
+      await activateControl(all);
     }
-    await preview.locator("summary").first().click();
+    await activateControl(preview.locator("summary").first());
 
     const dueField = group.locator(".change-field").filter({
       has: page.getByRole("button", { name: "编辑截止日", exact: true }),
     });
-    await dueField
-      .getByRole("button", { name: "保留当前值", exact: true })
-      .click();
+    await activateControl(
+      dueField.getByRole("button", { name: "保留当前值", exact: true }),
+    );
     const freshGroup = dialog
       .locator(".change-group")
       .filter({ hasText: "补一项观察" });
@@ -2640,7 +2703,7 @@ for (const [latency, interrupted] of [
       name: "编辑计划日",
       exact: true,
     });
-    await planButton.click();
+    await activateControl(planButton);
     const input = group.getByLabel("计划日", { exact: true });
     if (interrupted) {
       disconnect = true;
@@ -2654,16 +2717,20 @@ for (const [latency, interrupted] of [
         dialog.getByText("连接中断。已保留本机审阅草稿。"),
       ).toBeVisible();
       disconnect = false;
-      await dialog.getByRole("button", { name: "重试同步草稿" }).click();
-      await planButton.click();
+      await activateControl(
+        dialog.getByRole("button", { name: "重试同步草稿" }),
+      );
+      await activateControl(planButton);
     }
     const moment = performance.now();
     await input.fill(finalPlan);
     await expect(input).toHaveValue(finalPlan);
     const inputMs = performance.now() - moment;
-    await group.getByRole("button", { name: "完成编辑", exact: true }).click();
+    await activateControl(
+      group.getByRole("button", { name: "完成编辑", exact: true }),
+    );
     if (latency === 0) {
-      await preview.locator("summary").first().click();
+      await activateControl(preview.locator("summary").first());
       await expect(all).toHaveAttribute("aria-pressed", "true");
       await expect(meetingDate(finalPlan, "计划日")).toBeVisible();
       await expect(meetingDate(due, "截止日")).toBeVisible();
@@ -2682,9 +2749,11 @@ for (const [latency, interrupted] of [
       ).plannedDate,
     ).toBe(oldPlan);
     const pressed = performance.now();
-    await apply.click();
+    await activateControl(apply);
     if (interrupted)
-      await dialog.getByRole("button", { name: "核对上次提交" }).click();
+      await activateControl(
+        dialog.getByRole("button", { name: "核对上次提交" }),
+      );
     await expect(dialog.getByText("已应用所选变更")).toBeVisible();
     const elapsed = performance.now() - pressed;
     const actual = await json("/api/bootstrap");
@@ -2716,15 +2785,17 @@ for (const [latency, interrupted] of [
         submitRequests: submits.length,
       }),
     );
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await nav(page, "日程").click();
+    await activateControl(
+      dialog.getByRole("button", { name: "关闭", exact: true }),
+    );
+    await activateControl(nav(page, "日程"));
     await expect(
       page.getByRole("button", {
         name: new RegExp("项目例会.*" + finalPlan + ".*计划日"),
       }),
     ).toBeVisible();
     await page.goto(host.origin + "/?changes=" + id);
-    await dialog.getByRole("button", { name: "撤销这批修改" }).click();
+    await activateControl(dialog.getByRole("button", { name: "撤销这批修改" }));
     await expect
       .poll(
         async () =>
@@ -2798,13 +2869,17 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
   ).toBeVisible();
   const apply = dialogue.getByRole("button", { name: /应用所选变更/ });
   await expect(apply).toBeDisabled();
-  await dialogue.getByRole("button", { name: "以服务器值为基线重审" }).click();
+  await activateControl(
+    dialogue.getByRole("button", { name: "以服务器值为基线重审" }),
+  );
   await dialogue
     .getByRole("textbox", { name: "标题", exact: true })
     .fill("人确认的最终标题");
-  await dialogue.getByRole("button", { name: "完成编辑", exact: true }).click();
+  await activateControl(
+    dialogue.getByRole("button", { name: "完成编辑", exact: true }),
+  );
   expect((await boot()).items[0].title).toBe("另一设备修改");
-  await apply.click();
+  await activateControl(apply);
   await expect(dialogue.getByText("已应用所选变更")).toBeVisible();
   expect((await boot()).items[0].title).toBe("人确认的最终标题");
 });
