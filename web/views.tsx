@@ -24,7 +24,6 @@ import {
 import {
   active,
   labels,
-  productName,
   type AgentActivity,
   type Attention,
   type BackupStatus,
@@ -60,6 +59,7 @@ import { Records, recordDatePreferencesKey } from "./components/records.tsx";
 import { Journal } from "./components/journal.tsx";
 import { Timeline } from "./components/timeline.tsx";
 import { BranchFilter } from "./components/branch-filter.tsx";
+import { ServiceInfo } from "./components/service-info.tsx";
 
 export interface RowOptions {
   path?: string;
@@ -1434,15 +1434,7 @@ export function SettingsView({
           </dd>
         </dl>
       </section>
-      <section>
-        <h2>服务信息</h2>
-        <p>
-          {productName}{" "}
-          <span className="muted">
-            {version} · {mode === "development" ? "开发环境" : "生产环境"}
-          </span>
-        </p>
-      </section>
+      <ServiceInfo mode={mode} version={version} />
       {clear && (
         <Confirm
           title="清除本机数据"

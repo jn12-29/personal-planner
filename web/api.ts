@@ -10,10 +10,10 @@ export class RequestError extends Error {
   }
 }
 
-export async function request<T>(
+export async function requestResponse(
   path: string,
   options?: RequestInit,
-): Promise<T> {
+): Promise<Response> {
   const timeout = AbortSignal.timeout(12_000);
   const response = await fetch("/api" + path, {
     ...options,
@@ -22,7 +22,7 @@ export async function request<T>(
       ? AbortSignal.any([options.signal, timeout])
       : timeout,
   });
-  if (response.ok) return response.json();
+  if (response.ok) return response;
   let info: CommandError;
   try {
     info = await response.json();
@@ -33,6 +33,13 @@ export async function request<T>(
     };
   }
   throw new RequestError(response.status, info);
+}
+
+export async function request<T>(
+  path: string,
+  options?: RequestInit,
+): Promise<T> {
+  return (await requestResponse(path, options)).json();
 }
 
 export function post<T>(path: string, data: unknown) {

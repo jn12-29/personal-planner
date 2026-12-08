@@ -20,6 +20,8 @@ npm start
 
 需要让手机或其他电脑连接时，按示例创建配置文件。 [Tailscale 配置](docs/OPERATIONS.md#通过-tailscale-运行) · [后台运行、升级和备份恢复](docs/OPERATIONS.md)
 
+在「设置 → 服务信息」点击「网络测速」，可检查到当前工作区的 HTTP 延迟和近似下载、上传速率。
+
 ## 连接 Shell Agent
 
 在能打开工作区的设备上安装或升级正式版 CLI。重装会保留已保存的地址和 clientId。

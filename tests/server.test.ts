@@ -359,7 +359,7 @@ test("S05 — empty/malformed whitelist and unavailable bind address fail closed
   }
 });
 
-test("S01 S03 — loopback shares production data and keeps its own Host and Origin", async () => {
+test("S01 S03 — loopback shares production data and accepts the configured proxy origin", async () => {
   const storage = await temporary();
   const assets = join(storage.directory, "assets");
   await mkdir(assets);
@@ -368,6 +368,7 @@ test("S01 S03 — loopback shares production data and keeps its own Host and Ori
     "<title>Shared production site</title>",
   );
   const port = await freePort();
+  const proxyOrigin = new URL("https://planner.example.com");
   const host = await serve(
     {
       ...storage,
@@ -376,10 +377,27 @@ test("S01 S03 — loopback shares production data and keeps its own Host and Ori
       allowedIps: ["::1"],
       hostnames: [],
       loopback: true,
+      loopbackProxyOrigin: proxyOrigin,
     },
     { assetDir: assets, signals: false, autoBackup: false },
   );
   const loopback = "http://127.0.0.1:" + port;
+  const requestStatus = (
+    url: string,
+    headers: Record<string, string>,
+    body?: string,
+  ) =>
+    new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        url,
+        { method: body === undefined ? "GET" : "POST", headers },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode!));
+        },
+      );
+      req.on("error", reject).end(body);
+    });
   try {
     assert.equal(
       await (await fetch(loopback)).text(),
@@ -400,21 +418,34 @@ test("S01 S03 — loopback shares production data and keeps its own Host and Ori
         body: JSON.stringify(request),
       });
     assert.equal((await write(host.origin)).status, 403);
-    const foreignHost = await new Promise<number>((resolve, reject) => {
-      const req = httpRequest(
-        host.origin + "/api/health",
-        { headers: { Host: "127.0.0.1:" + port } },
-        (res) => {
-          res.resume();
-          res.on("end", () => resolve(res.statusCode!));
-        },
-      );
-      req.on("error", reject).end();
-    });
-    assert.equal(foreignHost, 403);
+    const proxyHost = { Host: proxyOrigin.host };
+    assert.equal(await requestStatus(host.origin, proxyHost), 403);
+    assert.equal(
+      await requestStatus(host.origin, { Host: new URL(loopback).host }),
+      403,
+    );
+    assert.equal(await requestStatus(loopback, proxyHost), 200);
     assert.equal((await write(loopback)).status, 200);
+
+    const proxiedRequest = {
+      ...request,
+      commandId: randomUUID(),
+      baseRevision: boot.revision + 1,
+      payload: { ...request.payload, id: randomUUID(), title: "Proxy record" },
+    };
+    const proxyWrite = (origin: string) =>
+      requestStatus(
+        loopback + "/api/commands",
+        { ...proxyHost, Origin: origin, "Content-Type": "application/json" },
+        JSON.stringify(proxiedRequest),
+      );
+    assert.equal(await proxyWrite(loopback), 403);
+    assert.equal(await proxyWrite(proxyOrigin.origin), 200);
     const shared = await (await fetch(host.origin + "/api/bootstrap")).json();
-    assert.equal(shared.items[0].id, request.payload.id);
+    assert.deepEqual(
+      new Set(shared.items.map(({ id }: { id: string }) => id)),
+      new Set([request.payload.id, proxiedRequest.payload.id]),
+    );
   } finally {
     await host.stop();
     await storage.dispose();

@@ -58,6 +58,10 @@ CLI 使用相同的生产地址。 [Personal Agent 接入](AGENT_GUIDE.md)
 
 已安装 LaunchDaemon 时，用 `deploy/macos/renew-certificate.sh MAGICDNS_NAME /absolute/cert.pem /absolute/key.pem` 续签并重载。证书与私钥放在同一本地目录，服务用户拥有读取权限。
 
+## 通过反向代理运行
+
+由反向代理完成访问认证，将请求转发到 `http://127.0.0.1:PORT`，并保留浏览器发送的 Host。把浏览器使用的完整 HTTPS 来源填入生产 YAML 的 `server.loopbackProxyOrigin`，例如 `https://planner.example.com`。绑定 Tailscale 地址时同时启用 `server.loopback: true`。重启后该来源只在回环入口生效，写请求的 Origin 必须与配置一致。
+
 ## macOS 后台运行
 
 已安装到 `~/Library/LaunchAgents/com.personal-planner.app.plist` 的服务会在该账户登录后启动，由 launchd 在进程退出时重启。服务日志位于 `~/Library/Logs/Personal Planner/`。更新或恢复时，在登录账户下管理该服务。

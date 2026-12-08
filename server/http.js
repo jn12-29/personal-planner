@@ -15,7 +15,7 @@ import { migrate, openDatabase, schemaVersion, versionOf } from "./db.ts";
 const dayMs = 86_400_000;
 
 /**
- * @param {import('./backup.ts').Storage & {bind:string, port:number, allowedIps:string[], hostnames:string[], loopback?:boolean, agentEnabled?:boolean, tls?:{certFile:string,keyFile:string}}} settings
+ * @param {import('./backup.ts').Storage & {bind:string, port:number, allowedIps:string[], hostnames:string[], loopback?:boolean, loopbackProxyOrigin?:URL, agentEnabled?:boolean, tls?:{certFile:string,keyFile:string}}} settings
  * @param {{dev?:boolean, assetDir?:string, signals?:boolean, autoBackup?:boolean}} options
  */
 export async function serve(
@@ -81,14 +81,24 @@ export async function serve(
         next();
       });
     }
-    const networkAccess = enforceAccess(settings, { tls: !!settings.tls, dev });
+    const networkAccess = enforceAccess(settings, {
+      tls: !!settings.tls,
+      dev,
+      proxyOrigin:
+        settings.bind === loopbackAddress
+          ? settings.loopbackProxyOrigin
+          : undefined,
+    });
     if (!dev && settings.loopback) {
-      const localAccess = enforceAccess({
-        bind: loopbackAddress,
-        port: settings.port,
-        allowedIps: [loopbackAddress],
-        hostnames: ["localhost"],
-      });
+      const localAccess = enforceAccess(
+        {
+          bind: loopbackAddress,
+          port: settings.port,
+          allowedIps: [loopbackAddress],
+          hostnames: ["localhost"],
+        },
+        { proxyOrigin: settings.loopbackProxyOrigin },
+      );
       app.use((req, res, next) => {
         const check =
           req.socket.localAddress === loopbackAddress

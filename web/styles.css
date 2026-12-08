@@ -1166,6 +1166,33 @@ kbd {
 .shortcuts dd {
   margin: 0;
 }
+.service-info-row,
+.network-readout {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.service-info-row {
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.service-info-row p,
+.network-readout dd {
+  margin: 0;
+}
+.network-readout {
+  gap: 4px 16px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.network-readout div {
+  display: flex;
+  gap: 5px;
+}
+.network-readout dt {
+  color: var(--muted);
+}
 
 .modal {
   width: min(560px, calc(100vw - 26px));

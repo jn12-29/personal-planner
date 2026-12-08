@@ -8,6 +8,8 @@ server:
   hostnames: []
   # Serve the production workspace on http://127.0.0.1:PORT as well.
   loopback: false
+  # Set only when an authenticated reverse proxy forwards to the loopback listener.
+  # loopbackProxyOrigin: https://planner.example.com
   # tls:
   #   certFile: /absolute/path/to/tailscale.crt
   #   keyFile: /absolute/path/to/tailscale.key

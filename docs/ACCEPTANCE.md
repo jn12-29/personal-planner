@@ -21,6 +21,7 @@ npm run test:e2e
 | Agent 接入与变更审阅 | AG01–AG04、T07–T09、T12、T22–T26 覆盖独立 CLI 安装、短 JSON 送审及幂等重试、跨客户端审阅、应用和撤销。 |
 | 组合变更 | `tests/change-intents.test.ts` 覆盖组依赖、连续修改、人工编辑中间步骤、稳定 key 和 42 组共 242 个含日期的动作的编辑、应用及撤销。 |
 | 时间线和异常网络 | T19、T20 覆盖范围与布局切换、主线顺序和改期。`one apply click` 覆盖 0/300/900 ms 延迟、连接中断和提交响应丢失。 |
+| 网络测速 | Chromium 和移动 WebKit 验证设置页按需发起测速、显示三项读数及传输失败后重试。 |
 | 性能 | A23、T17 使用 5,000 活跃事项、1,000 历史和 10,000 记录。浏览器验证规划和记录页按需请求。`PERFORMANCE_SERVICE` 与 `PERFORMANCE_BROWSER` 输出实测数据。GitHub Verify 用 `PLANNER_PERF_BUDGET_MULTIPLIER=4` 放宽耗时门槛。 |
 | 随想记与 Agent 周报输入 | 浏览器验证 Markdown 展开、原位编辑、补记、可选项目关联和月日折叠。独立安装的 CLI 验证项目名称及路径、重名提示，以及单次读取完整周期记录、实际结束事项和后续安排。 |
 | 数据与访问控制 | D01–D04、S01–S05 覆盖快照恢复、数据库迁移、TCP 白名单、Host、Origin、TLS 和敏感路径。 |

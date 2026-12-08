@@ -100,7 +100,13 @@ export function loadProduction(path, appDir = appDataDir) {
     : tailscaleIp(server?.bind, "server.bind");
   if (isIP(bind) !== 4)
     throw new Error("server.bind must be the host Tailscale IPv4 address");
-  const { port, allowedIps, hostnames = [], loopback = false } = server;
+  const {
+    port,
+    allowedIps,
+    hostnames = [],
+    loopback = false,
+    loopbackProxyOrigin,
+  } = server;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("server.port must be an integer from 1 to 65535");
   }
@@ -111,6 +117,23 @@ export function loadProduction(path, appDir = appDataDir) {
     throw new Error("A loopback instance only authorizes 127.0.0.1");
   if (typeof loopback !== "boolean")
     throw new Error("server.loopback must be a boolean");
+  const proxyOrigin =
+    typeof loopbackProxyOrigin === "string"
+      ? URL.parse(loopbackProxyOrigin)
+      : null;
+  if (loopbackProxyOrigin !== undefined) {
+    if (!local && !loopback)
+      throw new Error(
+        "server.loopbackProxyOrigin requires a loopback listener",
+      );
+    if (
+      proxyOrigin?.protocol !== "https:" ||
+      proxyOrigin.origin !== loopbackProxyOrigin
+    )
+      throw new Error(
+        "server.loopbackProxyOrigin must be an exact HTTPS origin",
+      );
+  }
 
   const hostnamePattern =
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -191,6 +214,7 @@ export function loadProduction(path, appDir = appDataDir) {
     bind,
     port,
     loopback: !local && loopback,
+    loopbackProxyOrigin: proxyOrigin ?? undefined,
     allowedIps: local
       ? [loopbackAddress]
       : allowedIps.map((ip) => tailscaleIp(ip, "server.allowedIps entry")),

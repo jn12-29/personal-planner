@@ -837,6 +837,31 @@ test("A11 A13 D01 — set recurrence from details, complete, verify successor, b
   ).toBeTruthy();
 });
 
+test("settings — network check stays inline and retries failed transfers", async ({
+  page,
+  host,
+}) => {
+  await ready(page, host.origin);
+  await activateControl(
+    page.getByRole("button", { name: "设置", exact: true }),
+  );
+  const service = page.getByRole("region", { name: "服务信息" });
+  const button = service.getByRole("button", { name: "网络测速" });
+  const status = service.getByRole("status");
+  await expect(status).toBeEmpty();
+
+  await page.route("**/api/network/download", (route) => route.abort(), {
+    times: 1,
+  });
+  await activateControl(button);
+  await expect(status).toHaveText("测速未完成，请检查连接后重试。");
+
+  await activateControl(button);
+  await expect(status).toHaveText(
+    /延迟\s*[\d,.]+ ms\s*下载\s*[\d,.]+ Mbps\s*上传\s*[\d,.]+ Mbps/,
+  );
+});
+
 test("visual evidence — isolated workspace rendered in light, dark and details", async ({
   page,
   host,

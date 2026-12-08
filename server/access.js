@@ -12,9 +12,10 @@ export function normalizeIp(address) {
   }
 }
 
+/** @param {{tls?: boolean, dev?: boolean, proxyOrigin?: URL}} [options] */
 export function enforceAccess(
   { bind, port, allowedIps, hostnames },
-  { tls = false, dev = false } = {},
+  { tls = false, dev = false, proxyOrigin } = {},
 ) {
   const allowedClients = new Set(allowedIps);
   const bindHost = isIP(bind) === 6 ? `[${bind}]` : bind;
@@ -26,6 +27,7 @@ export function enforceAccess(
     origins.set(authority, origin);
     if (port === (tls ? 443 : 80)) origins.set(host, origin);
   }
+  if (proxyOrigin) origins.set(proxyOrigin.host, proxyOrigin.origin);
 
   return (req, res, next) => {
     const client = normalizeIp(req.socket.remoteAddress);

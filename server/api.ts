@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
 import type { DatabaseSync } from "node:sqlite";
 import packageInfo from "../package.json" with { type: "json" };
 import type { Bootstrap, HistoryScope } from "../shared/model.ts";
 import { idSchema } from "../shared/commands.ts";
+import { networkDownloadBytes, networkUploadBytes } from "../shared/network.ts";
 import { agentRoutes } from "./agent.ts";
 import { backupDatabase, backupStatus, type Storage } from "./backup.ts";
 import { runCommand } from "./commands.ts";
@@ -12,6 +14,8 @@ import { exportJson, exportMarkdown } from "./export.ts";
 import { formatError, integer, jsonRequests, notFound } from "./http-json.ts";
 import { plannerReads } from "./planner-reads.ts";
 import { bootstrap, changes, history } from "./queries.ts";
+
+let networkDownload: Buffer | undefined;
 
 export function api(
   db: DatabaseSync,
@@ -35,6 +39,31 @@ export function api(
       validate: { xForwardedForHeader: false, forwardedHeader: false },
       message: { code: "RATE_LIMIT", message: "操作较频繁，请稍后重试。" },
     }),
+  );
+  router.get("/network/download", (_req, res) => {
+    networkDownload ??= randomBytes(networkDownloadBytes);
+    res
+      .set("Cache-Control", "no-store, no-transform")
+      .set("Content-Length", String(networkDownload.length))
+      .type("application/octet-stream")
+      .end(networkDownload);
+  });
+  router.post(
+    "/network/upload",
+    express.raw({
+      type: "application/octet-stream",
+      limit: networkUploadBytes,
+    }),
+    (req, res) => {
+      if (!req.is("application/octet-stream"))
+        throw new PlannerError(
+          415,
+          "CONTENT_TYPE",
+          "测速请求需使用二进制数据。",
+        );
+      if (!req.body?.length) reject("BAD_BODY", "测速数据为空。");
+      res.status(204).end();
+    },
   );
   router.use(jsonRequests);
   router.use("/agent/v2", agentRoutes(db, mode, "/api/agent/v2"));
