@@ -10,7 +10,7 @@ import packageInfo from "../cli/package.json" with { type: "json" };
 import type { ResultRow } from "../shared/model.ts";
 import { serve } from "../server/http.js";
 import { openDatabase } from "../server/db.ts";
-import { freePort, scenario, temporary } from "./helpers.ts";
+import { freePort, plannerTestEnv, scenario, temporary } from "./helpers.ts";
 
 const run = promisify(execFile);
 
@@ -52,10 +52,9 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       ]);
     await install();
     const executable = join(temporaryPrefix, "bin", "planner");
-    const { PLANNER_SERVER: _existingServer, ...env } = process.env;
     const cliOptions = {
       cwd: storage.directory,
-      env: { ...env, XDG_CONFIG_HOME: storage.directory },
+      env: plannerTestEnv(storage.directory),
     };
     const cli = async (...args: string[]) =>
       JSON.parse((await run(executable, args, cliOptions)).stdout);
@@ -95,7 +94,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       guide,
     );
     const baseline = await cli("agent", "read", "MEMORY.md", "--json");
-    const documentPath = origin + "/api/agent/v2/documents/MEMORY.md";
+    const documentPath = origin + "/api/agent/documents/MEMORY.md";
     assert.equal(
       (
         await fetch(documentPath, {
@@ -131,17 +130,18 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     );
     const doctor = await cli("doctor");
     assert.equal(doctor.mode, "production");
-    assert.equal(doctor.apiVersion, 2);
+    assert.equal(doctor.auth.configured, false);
+    assert.ok(!Object.hasOwn(doctor, "apiVersion"));
     assert.equal(doctor.cliVersion, packageInfo.version);
     assert.equal(doctor.serverVersion, packageInfo.version);
     const describe = await cli("describe", "--json");
     assert.ok(
-      describe.reads.includes("/api/agent/v2/overview.md?days=7|30&item=UUID"),
+      describe.reads.includes("/api/agent/overview.md?days=7|30&item=UUID"),
     );
-    assert.equal(describe.writes.apply.path, "/api/agent/v2/apply");
+    assert.equal(describe.writes.apply.path, "/api/agent/apply");
     assert.equal(
       describe.writes.changesLoad.path,
-      "/api/agent/v2/changes/load",
+      "/api/agent/changes/load",
     );
     const alpha = await cli(
       "item",
@@ -176,7 +176,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
         actions: [{ kind: "complete", id: item.id }],
       },
     };
-    const crossOrigin = await fetch(origin + "/api/agent/v2/apply", {
+    const crossOrigin = await fetch(origin + "/api/agent/apply", {
       method: "POST",
       headers: {
         Origin: "https://unlisted.example",
@@ -187,7 +187,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.equal(crossOrigin.status, 403);
     const fakeHost = await new Promise<number>((resolve, reject) => {
       const req = request(
-        origin + "/api/agent/v2/describe",
+        origin + "/api/agent/describe",
         { headers: { Host: "unlisted.example" } },
         (res) => {
           res.resume();
@@ -227,7 +227,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       (await cli("record", "list", "--scope", "home")).rows[0].id,
       recordId,
     );
-    const overview = await fetch(origin + "/api/agent/v2/overview.md");
+    const overview = await fetch(origin + "/api/agent/overview.md");
     assert.match(overview.headers.get("content-type") ?? "", /^text\/markdown/);
     assert.equal(overview.headers.get("cache-control"), "no-store");
     const summary = await overview.text();
@@ -443,7 +443,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     );
     assert.equal((await cli("changes", "show")).file.id, file.id);
     const draft = await fetch(
-      origin + "/api/agent/v2/changes/" + file.id + "/draft",
+      origin + "/api/agent/changes/" + file.id + "/draft",
       {
         method: "POST",
         headers: { Origin: origin, "Content-Type": "application/json" },
@@ -493,10 +493,10 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     host = await serve({ ...config, allowedIps: ["100.64.0.2"] }, options);
     for (const path of [
       "/",
-      "/api/agent/v2/describe",
-      "/api/agent/v2/workspace",
-      "/api/agent/v2/overview.md",
-      "/api/agent/v2/documents/MEMORY.md",
+      "/api/agent/describe",
+      "/api/agent/workspace",
+      "/api/agent/overview.md",
+      "/api/agent/documents/MEMORY.md",
     ]) {
       const rejected: Response = await fetch(host.origin + path, {
         headers: { "X-Forwarded-For": "100.64.0.2" },

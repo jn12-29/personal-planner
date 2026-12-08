@@ -24,9 +24,11 @@ try {
   const expected = [
     "LICENSE",
     "README.md",
+    "connection.js",
     "help.js",
     "package.json",
     "planner.js",
+    "setup.js",
   ];
   assert.deepEqual(report.files.map(({ path }) => path).sort(), expected);
   assert.equal(report.version, cli.version);

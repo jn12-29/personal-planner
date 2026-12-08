@@ -157,9 +157,8 @@ test("T02 T03 T04 T05 T06 T10 T14 T21 — records preserve the original through 
   content.version = 1;
   content.schemaVersion = 1;
   content.checksum = digest(JSON.stringify(content.data));
-  importJson(old, JSON.stringify(content));
-  assert.equal(versionOf(old), schemaVersion);
-  assert.equal(getRecord(old, id), null);
+  assert.throws(() => importJson(old, JSON.stringify(content)), /version/);
+  assert.equal(versionOf(old), 0);
   send({ kind: "trash", id: root });
   send({ kind: "permanent", id: root });
   assert.equal(getRecord(db, id)?.body, original);

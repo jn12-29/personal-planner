@@ -62,9 +62,13 @@ Personal Planner 是运行在自己 Mac 上的单用户规划工作台。打开�
 
 ## CLI 与变更审阅
 
-`planner` 通过与网页相同的 HTTP(S) 入口调用 `/api/agent/v2`。宿主机可启用同服务用户的 Unix socket。两种方式复用工作区查询、命令、预览和事务。Agent 在应用外推理，可在明确授权下直接操作业务数据，也可把建议保存为独立文件交人审阅。网页呈现建议及结果，服务只接受定义好的业务命令。
+`planner` 通过与网页相同的 HTTP(S) 入口调用 `/api/agent`。宿主机可启用同服务用户的 Unix socket，使用同一套无版本号的路径、查询、命令和事务。Agent 在应用外推理，可在明确授权下直接操作业务数据，也可把建议保存为独立文件交人审阅。网页呈现建议及结果，服务只接受定义好的业务命令。
 
-`planner --help` 和子命令帮助离线可用，提供配置、示例、JSON、输入输出和错误。运行中的实际 schema 由 `planner describe --json` 提供。CLI 根据已配置地址或 `--server`、`PLANNER_SERVER` 连接，保持持久 `clientId`。查询支持 Item/Record、子树、时间范围、分页和原文定位。 `planner doctor` 显示地址、模式、版本、API 兼容性和连接状态。 [Agent 接入](../docs/AGENT_GUIDE.md)
+`planner --help` 和子命令帮助离线可用，提供配置、示例、JSON、输入输出和错误。运行中的实际 schema 由 `planner describe --json` 提供。CLI 根据已配置地址或 `--server`、`PLANNER_SERVER` 连接，保持持久 `clientId`。查询支持 Item/Record、子树、时间范围、分页和原文定位。`planner doctor` 显示地址、认证状态、CLI 与服务版本、工作区修订和请求耗时。 [Agent 接入](../docs/AGENT_GUIDE.md)
+
+`planner config` 引导首次连接。CLI 先检查连通性，依据网关的认证挑战或可识别的登录响应推荐预设，验证 Agent API 和工作区可读后再原子保存。取消、拒绝或验证失败保留原配置。网页「设置 → Personal Agent」提供可复制的连接命令，地址使用当前页面的 Origin。凭证只在 CLI 录入。
+
+`planner config auth` 可查看、验证后替换或清除一份绑定到 HTTPS Origin 的认证配置。Cloudflare Access、Bearer Token、Basic Auth 和 Custom 预设将输入转换为统一请求头，所有 HTTP 业务命令复用该配置。终端输入隐藏。无人值守进程可注入认证环境变量，环境配置仅对其绑定 Origin 优先，未保存地址时也可由该 Origin 选定工作区。Origin 按协议、主机和有效端口匹配，CLI 停止在重定向响应。配置展示、日志和错误不输出凭证。`planner doctor` 只读诊断，提示网络、TLS 或入口认证问题。无需凭证的入口通过地址验证即可连接。
 
 ### 工作区记忆
 
@@ -93,7 +97,7 @@ Personal Planner 是运行在自己 Mac 上的单用户规划工作台。打开�
 - 默认仅回环访问。Tailscale 直连需显式配置宿主机地址、专用端口、可信设备精确 IP 白名单和 Host，无效配置拒绝访问。公网访问由启用身份验证的代理回源至回环入口，并显式配置对应的 HTTPS Origin。所有路由校验真实 TCP 对端，忽略代理头并校验 Host 与写请求 Origin。GET/HEAD 只读，业务响应不缓存，敏感文件不在静态目录。保持 Funnel 关闭。网页与 Agent API 共用访问权限，应用内无额外账号或 Token。Tailnet 授权、证书和部署参数由所有者确认。 [部署与安全](../docs/OPERATIONS.md)
 - 命令携带 clientId、commandId、epoch 和修订或字段基线。成功响应返回权威 patch 和撤销 ID，原样重试幂等。撤销和重做按实际受影响字段及结构校验。客户端乐观更新并标记待同步，离线 outbox 保存未确认内容，重连按依赖重放，冲突保留双方内容。权限、持久化和网络故障明确反馈。HTTPS 可安装冷启动离线网页外壳并捕获草稿，敏感 API 不进缓存。
 - 仓库外隔离生产数据、配置、备份和开发数据。在线备份生成独立快照，通过完整性及校验值验证后保存或复制到同步目录。支持 JSON 和 Markdown 导出。迁移和恢复前创建快照，验证后原子替换，恢复更新 epoch，保留未确认草稿供人工处理。定期备份、排错及回滚按运维流程执行。
-- MIT 源码与独立 `@personal-planner/cli` 包同步 SemVer。GitHub Releases 提供 tag 对应源码和 `planner-cli.tgz`、`SHA256SUMS`。CLI 使用 Node.js 24 或更新版本，由 npm 安装 tarball，重装保留配置。Release Notes 记录 commit、最低 Node、API/协议兼容性、安装和回滚条件。正式发布前验证实际安装，公开后验证匿名下载，私有 Release 验证授权下载。
+- MIT 源码与独立 `@personal-planner/cli` 包同步 SemVer。GitHub Releases 提供 tag 对应源码和 `planner-cli.tgz`、`SHA256SUMS`。CLI 使用 Node.js 24 或更新版本，由 npm 安装 tarball，重装保留当前配置。服务端、CLI、网页及文档跟随同一版本。Release Notes 记录 commit、最低 Node、接口变更、安装和恢复步骤。正式发布前验证实际安装，公开后验证匿名下载，私有 Release 验证授权下载。
 - CI 在 macOS 用锁文件安装，运行类型检查、lint、服务端/CLI 测试、生产构建及 Chromium/WebKit 用例。PR 使用只读权限。发布前审查源码、历史、附件、配置和截图的隐私及第三方许可。GitHub 发布、仓库可见性和实例部署分别遵循对应授权。
 
 ## 验收矩阵
@@ -139,6 +143,8 @@ Personal Planner 是运行在自己 Mac 上的单用户规划工作台。打开�
 | S03 | 伪造代理头、Host、跨 Origin 写请求 | 均拒绝，不改变数据库，不泄露敏感信息 |
 | S04 | 直接访问 DB/备份/config、路径穿越、HTML/SQL 注入 | 不可访问、正确转义、无执行 |
 | S05 | 白名单空/错误、Tailscale 断开、端口占用 | fail closed，不监听广泛地址；诊断可理解 |
+| S06 | CLI 认证预设、无人值守环境、跨 Origin 和重定向 | 只向匹配的 HTTPS Origin 发送凭证，配置展示和错误不泄露秘密；无需凭证的连接正常 |
+| S07 | 首次连接、替换凭证、取消和拒绝 | 按明确网关信号推荐认证；成功后才保存地址或新密钥；失败保留原配置；网页命令带正确 Origin |
 | D01 | 正常写入中备份 | 一致性校验通过，恢复后数据完整 |
 | D02 | 备份目录无权限/磁盘空间不足、网盘不同步 | 失败可见，旧备份不清理，不虚报上传 |
 | D03 | 迁移前备份、迁移失败回滚 | 生产数据不丢，旧版本可恢复 |

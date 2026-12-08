@@ -229,23 +229,23 @@ const seriesSchema = z.strictObject({
 });
 const headerSchema = z.strictObject({
   format: z.literal("xu.personal-planner"),
-  version: z.union([z.literal(1), z.literal(2)]),
+  version: z.literal(2),
   schemaVersion: z.number().int().min(1).max(schemaVersion),
   exportedAt: timestamp,
   checksum: z.string().regex(/^[a-f0-9]{64}$/),
   data: z.unknown(),
 });
 const dataSchema = z.strictObject({
-  revision: z.number().int().nonnegative().optional(),
+  revision: z.number().int().nonnegative(),
   settings: z.strictObject({
     timezone: z.string().refine(validTimezone).nullable(),
     theme: z.enum(["system", "light", "dark"]),
   }),
   items: z.array(itemSchema),
   series: z.array(seriesSchema),
-  records: z.array(recordSchema).default([]),
-  changeSets: z.array(changeSetSchema).default([]),
-  agentDocuments: agentDocumentsSchema.default({}),
+  records: z.array(recordSchema),
+  changeSets: z.array(changeSetSchema),
+  agentDocuments: agentDocumentsSchema,
 });
 
 export function importJson(db: DatabaseSync, input: string) {
@@ -281,7 +281,7 @@ export function importJson(db: DatabaseSync, input: string) {
       (max, item) => Math.max(max, item.revision),
       content.records.reduce(
         (max, record) => Math.max(max, record.revision),
-        content.revision ?? 0,
+        content.revision,
       ),
     );
     db.prepare("UPDATE meta SET revision=? WHERE id=1").run(revision);

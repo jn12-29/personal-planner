@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileCheck } from "lucide-react";
 import {
   attentions,
@@ -25,7 +25,7 @@ import { useWorkspace, workspace } from "../workspace.ts";
 import { Confirm, Modal } from "./primitives.tsx";
 import { AgentDocumentButtons } from "./agent-documents.tsx";
 
-const root = "/agent/v2/changes";
+const root = "/agent/changes";
 type Staged = Omit<ChangeSet, "before"> & {
   groups: {
     id: string;
@@ -123,28 +123,55 @@ export function StagedChangeLink({ open }: { open: (id: string) => void }) {
 }
 
 export function AgentSettings() {
+  const command = `planner config --server "${location.origin}"`;
+  const commandField = useRef<HTMLInputElement>(null);
+
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(command);
+      workspace.feedback("已复制连接命令");
+    } catch {
+      commandField.current?.focus();
+      commandField.current?.select();
+      workspace.feedback("已选中连接命令，可手动复制");
+    }
+  }
+
   return (
     <section>
       <h2>Personal Agent</h2>
-      <p>
-        连接地址 <code>{location.origin}</code>
-      </p>
-      <p>
-        在 Agent 所在设备安装 CLI，运行{" "}
-        <code>planner config set server {location.origin}</code>，再用{" "}
-        <code>planner --help</code> 查看操作。
-      </p>
+      <p>在 Agent 所在设备安装同版本 CLI，然后运行：</p>
+      <div className="agent-connect-command">
+        <input
+          ref={commandField}
+          aria-label="CLI 连接命令"
+          value={command}
+          readOnly
+        />
+        <button type="button" className="button quiet" onClick={copyCommand}>
+          复制命令
+        </button>
+      </div>
+      <p>CLI 会先验证连接，再按需提示在终端输入凭证。</p>
       <a
         className="button quiet"
         href="https://github.com/jn12-29/personal-planner/releases"
         target="_blank"
         rel="noreferrer"
       >
-        CLI 发布页
+        安装 CLI
       </a>
       <a
         className="button quiet"
-        href="/api/agent/v2/overview.md"
+        href="https://github.com/jn12-29/personal-planner/blob/main/docs/AGENT_GUIDE.md#开始使用"
+        target="_blank"
+        rel="noreferrer"
+      >
+        接入指南
+      </a>
+      <a
+        className="button quiet"
+        href="/api/agent/overview.md"
         download="overview.md"
       >
         下载工作区概览

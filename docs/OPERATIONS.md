@@ -131,7 +131,9 @@ npm start
 
 1. 让已打开的页面完成同步，创建备份并记录快照路径。保留可运行的旧代码、构建和 Node 版本。
 2. 用隔离数据验证目标版本的安装、测试及生产构建。需要升级 schema 时，服务会在迁移前再生成快照。
-3. 切换后使用同一份 YAML 启动服务，检查原本机和 Tailnet 地址、工作区及版本。浏览器刷新原地址可继续使用同一来源下的本机草稿。
+3. 切换后用当前版本的生产配置启动服务，并同步安装同一发布版本的 CLI。检查原本机和 Tailnet 地址、工作区及版本。浏览器刷新原地址可继续使用同一来源下的本机草稿。
+
+CLI 和服务端的 Agent API 一起更新。升级前保存可恢复的快照，验证数据库迁移后再切换。JSON 导入使用当前导出格式，数据恢复以已验证的 SQLite 快照为准。
 
 需要回滚时，停止新实例，先备份新版本已产生的数据。用新版本工具恢复切换前的快照，并保留快照原来的 schema，再启动原发布目录的应用。可留存新版本的 JSON 导出或快照，供后续核对升级后新增的数据。
 
@@ -143,7 +145,7 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 - 浏览器无法连接时，先在宿主机打开回环入口并检查 `launchctl print` 与服务日志。远程地址还需检查 Tailscale 连接和客户端源 IP。
 - 运行 `node -v` 确认版本为 24 或更高。若 `planner` 不在 PATH，用 `npm prefix -g` 确认全局安装位置并打开包含全局命令目录的 shell。
-- `planner doctor` 显示地址、CLI 和服务版本、API 版本及连接状态。也可从 Release 下载并校验 `planner-cli.tgz`，再用 `npm install -g ./planner-cli.tgz` 安装。
+- 在运行 Agent 的设备上执行 `planner doctor`。它只读检查当前地址、服务版本、认证与工作区。域名解析失败时核对地址和 DNS，HTTPS 校验失败时检查证书与域名，出现登录跳转或 401/403 时运行 `planner config`，核对最终地址、网关凭证和访问策略。 [CLI 认证](AGENT_GUIDE.md#认证)
 
 ## GitHub Release
 
@@ -153,7 +155,7 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 ### 版本管理
 
-维护者在准备发布时选择 SemVer。兼容的修复升 patch，兼容的新功能升 minor，破坏兼容性的变更升 major。预发行使用 `X.Y.Z-rc.N`。
+维护者按 SemVer 标识发布内容。修复用 patch，新增功能用 minor，破坏性变更用 major。预发行使用 `X.Y.Z-rc.N`。开发、测试和文档针对当前版本。 [长期开发原则](../AGENTS.md#长期开发原则)
 
 服务端和网页显示根目录 `package.json` 的版本，CLI 显示 `cli/package.json` 的版本。以根目录清单为准，在仓库根目录执行以下命令。把示例中的 `minor` 换成所需级别或目标版本，例如 `1.3.0-rc.1`。npm 会同步根目录的 `package-lock.json`，再用同一个版本更新 CLI 清单。
 
@@ -163,7 +165,7 @@ planner_version=$(node -p 'require("./package.json").version')
 npm --prefix ./cli version "$planner_version" --no-git-tag-version
 ```
 
-版本改动随源码提交。GitHub Verify 在推送到 `main` 或发起 PR 时运行，打包脚本自动核对服务端、CLI 清单及 tarball 元数据的版本。发布者在核对候选 commit 后创建 `v<version>` tag。本地试用构建沿用清单中声明的版本，可用 `planner doctor` 读取 CLI 和服务端版本。Agent API 版本独立显示。
+版本改动随源码提交。GitHub Verify 在推送到 `main` 或发起 PR 时运行，打包脚本自动核对服务端、CLI 清单及 tarball 元数据的版本。发布者在核对候选 commit 后创建 `v<version>` tag。本地试用构建沿用清单中声明的版本，可用 `planner doctor` 读取 CLI 和服务端版本。
 
 ### 构建与发布
 
@@ -176,6 +178,6 @@ npm install -g --prefix /absolute/path/to/empty-prefix ./release/planner-cli.tgz
 /absolute/path/to/empty-prefix/bin/planner --version
 ```
 
-发布说明包含 commit、最低 Node 版本、API 兼容、安装方法和回滚版本。得到发布授权后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
+发布说明包含 commit、最低 Node 版本、接口与配置变更、安装和恢复步骤。得到发布授权后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
 
 正式版发布后，在无登录凭据的环境验证 README 的安装命令。每个已发布的预发行版使用该版附件链接，路径为 `releases/download/TAG/planner-cli.tgz`，其中 `TAG` 是发行页面显示的 tag。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)

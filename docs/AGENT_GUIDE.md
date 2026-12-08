@@ -4,9 +4,10 @@
 
 ## 开始使用
 
-先安装 CLI，再设置浏览器访问这个工作区所用的地址。 [安装步骤](../README.md#连接-shell-agent)
+先安装与服务端同版本的 CLI。运行 `planner config` 并输入浏览器使用的工作区地址，或从网页「设置 → Personal Agent」复制带地址的连接命令。CLI 会探测连通性，从网关明确给出的信号推荐认证，并在验证工作区成功后才保存。取消或验证失败时，原配置仍可使用。 [安装步骤](../README.md#连接-shell-agent)
 
 ```sh
+planner config
 planner doctor
 planner --help
 planner agent init ./planner-workspace
@@ -18,7 +19,25 @@ planner agent init ./planner-workspace
 
 `planner overview` 按需读取当前安排与查询线索。需要原文时可用 `planner search "标题关键词" --json` 找到对象，再查看详情。
 
-`--server` 或 `PLANNER_SERVER` 可临时指定地址。
+`--server` 或 `PLANNER_SERVER` 可临时指定地址。`planner doctor --json` 适合脚本检查连接。它会报告认证状态和工作区信息，帮助定位地址、DNS、TLS、重定向或访问策略问题。
+
+## 认证
+
+无需凭证的入口只需验证地址。HTTPS 网关能识别时，`planner config` 会给出默认预设。缺少明确认证信号时，按入口管理员提供的方式选择。Cloudflare Access 使用具有 Service Auth 权限的服务令牌，CLI 会隐藏 Client ID 和 Client Secret 的输入。 [Cloudflare 服务令牌](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+```sh
+planner config --server https://planner.example.com
+planner config auth show
+planner doctor
+```
+
+轮换凭证时重跑相应的 `planner config auth set cloudflare`、`planner config auth set bearer`、`planner config auth set basic` 或 `planner config auth set custom`。自定义预设接收一个请求头 JSON 对象。新凭证验证成功后才替换本地配置。如果网关允许新旧凭证并存，先验证并切换客户端，再注销旧凭证。
+
+认证只发送到绑定的 HTTPS Origin，主机名或端口变化就需要相应的认证。CLI 会停止在重定向响应。`planner config auth show` 和 `planner doctor` 显示认证状态，`planner config show` 查看已保存的配置。三者均不显示凭证。
+
+远程服务器和无人值守 Agent 通过任务运行器注入 `PLANNER_AUTH_TYPE`、`PLANNER_AUTH_ORIGIN` 及预设所需的变量。没有保存地址时，CLI 直接使用 `PLANNER_AUTH_ORIGIN`。运行 `planner doctor --json` 验证后即可执行业务命令。环境凭证只在绑定地址生效，优先于本地配置，且不会写入文件。 [变量表](../cli/README.md#authentication)
+
+`planner config auth clear` 清除本地保存的认证并保留工作区地址。清理无人值守任务时，从运行器移除环境凭证。停用或泄露的凭证应从签发网关撤销。
 
 ## 查找与直接操作
 
@@ -85,4 +104,4 @@ planner changes apply FILE_UUID --file selection.json --json
 
 ## 宿主机 Unix socket
 
-用 `npm run --silent agent -- describe` 查看 Unix socket 上的 Agent API v2。生产 YAML 使用 `agent.enabled: true` 启用同一系统用户可用的 Unix socket，开发默认启用。该配置只控制 socket。可用 `--config /absolute/path/to/production.yaml` 或 `--dev` 指定环境。Unix socket 路由与网页使用同一套业务命令。
+用 `npm run --silent agent -- describe` 查看 Agent API。HTTP 和 Unix socket 都使用 `/api/agent` 下的查询与命令。生产 YAML 使用 `agent.enabled: true` 启用同一系统用户可用的 Unix socket，开发默认启用。可用 `--config /absolute/path/to/production.yaml` 或 `--dev` 指定环境。

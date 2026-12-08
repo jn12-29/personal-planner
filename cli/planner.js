@@ -1,11 +1,28 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import packageInfo from "./package.json" with { type: "json" };
 import { help } from "./help.js";
+import {
+  CliError,
+  authenticationFor,
+  authenticationStatus,
+  configureAuthentication,
+  requester,
+  serverOrigin,
+  usage,
+  verifyConnection,
+} from "./connection.js";
+import { guidedConnection } from "./setup.js";
 
 const configDirectory = join(
   process.env.XDG_CONFIG_HOME ??
@@ -15,27 +32,12 @@ const configDirectory = join(
 );
 const configPath = join(configDirectory, "cli.json");
 
-class CliError extends Error {
-  constructor(code, message, exit, details = {}) {
-    super(message);
-    this.code = code;
-    this.exit = exit;
-    this.details = details;
-  }
-}
-
-function usage(message) {
-  throw new CliError("INVALID_INPUT", message, 2);
-}
-
 function config() {
   try {
     return JSON.parse(readFileSync(configPath, "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT")
-      usage(
-        "Could not read the Planner CLI config. Run planner config set server <URL>.",
-      );
+      usage("Could not read the Planner CLI config. Check your cli.json file.");
     return {};
   }
 }
@@ -43,8 +45,69 @@ function config() {
 function save(value) {
   mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
   const temp = join(configDirectory, randomUUID() + ".tmp");
-  writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  renameSync(temp, configPath);
+  try {
+    writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", {
+      mode: 0o600,
+      flag: "wx",
+    });
+    renameSync(temp, configPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function clientId() {
+  const stored = config();
+  if (!stored.clientId) {
+    stored.clientId = randomUUID();
+    save(stored);
+  }
+  return stored.clientId;
+}
+
+function selectedServer(options, stored) {
+  return (
+    options.server ??
+    process.env.PLANNER_SERVER ??
+    stored.server ??
+    process.env.PLANNER_AUTH_ORIGIN
+  );
+}
+
+function configSummary(stored) {
+  const { server, clientId, auth } = stored;
+  const active =
+    auth && auth.origin === server ? { ...auth, source: "config" } : undefined;
+  return {
+    server: server === undefined ? undefined : serverOrigin(server),
+    clientId,
+    auth: authenticationStatus(active, auth),
+  };
+}
+
+function saveConnection(
+  { origin, auth, replacement },
+  { confirm = false } = {},
+) {
+  const next = config();
+  next.server = origin;
+  next.clientId ??= randomUUID();
+  if (replacement) {
+    const { type, headers } = replacement;
+    next.auth = { origin, type, headers };
+  }
+  const result = {
+    server: origin,
+    clientId: next.clientId,
+    auth: authenticationStatus(auth, next.auth),
+  };
+  if (confirm)
+    result.message =
+      auth?.source === "environment"
+        ? `Connected to ${origin}. Settings saved. Environment credentials take precedence.`
+        : `Connected to ${origin}. Settings saved.`;
+  save(next);
+  return result;
 }
 
 function initializeAgentWorkspace(path, documents) {
@@ -65,27 +128,6 @@ function initializeAgentWorkspace(path, documents) {
     }
   }
   return { directory, created, existing };
-}
-
-function serverOrigin(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    usage(
-      "Set an HTTP(S) server address with planner config set server <URL>.",
-    );
-  }
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.pathname !== "/" ||
-    url.search ||
-    url.hash
-  )
-    usage("Use a server origin such as http://PLANNER_HOST:PORT.");
-  return url.origin;
 }
 
 function readEnvelope(file) {
@@ -136,70 +178,6 @@ function saveRetryFile(id, payload) {
   return path;
 }
 
-async function request(origin, path, body) {
-  let response;
-  let text;
-  try {
-    response = await fetch(origin + "/api/agent/v2" + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers:
-        body === undefined
-          ? {}
-          : { Origin: origin, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
-    text = await response.text();
-  } catch {
-    throw new CliError(
-      "NETWORK",
-      body === undefined
-        ? "Connection failed. Check the server address and Tailnet."
-        : "The result is unknown. Read the current state or retry the exact envelope and commandId.",
-      5,
-    );
-  }
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    /* Non-JSON HTTP responses have no domain payload. */
-  }
-  if (!response.ok) {
-    const status = response.status;
-    const exit =
-      status === 401 || status === 403
-        ? 3
-        : status === 409
-          ? 4
-          : status < 500
-            ? 2
-            : 5;
-    throw new CliError(
-      data?.code ?? "HTTP_" + status,
-      data?.message ??
-        (exit === 3
-          ? "This device cannot access the Planner server."
-          : "Planner returned HTTP " + status + "."),
-      exit,
-      data,
-    );
-  }
-  if (
-    path.startsWith("/overview.md") &&
-    response.headers.get("content-type")?.startsWith("text/markdown")
-  )
-    return text;
-  if (data === undefined)
-    throw new CliError(
-      "BAD_RESPONSE",
-      "Expected a Planner JSON response. Check the server address and API version.",
-      5,
-    );
-  return data;
-}
-
 function route(path, params = {}) {
   const query = new URLSearchParams(
     Object.entries(params).filter(([, value]) => value !== undefined),
@@ -207,23 +185,18 @@ function route(path, params = {}) {
   return path + (query.size ? "?" + query : "");
 }
 
-async function direct(origin, stored, payload) {
-  const { epoch, revision } = await request(origin, "/workspace?limit=1");
-  if (!stored.clientId) {
-    stored.clientId = randomUUID();
-    save(stored);
-  }
+async function direct(send, payload) {
+  const { epoch, revision } = await send("/workspace?limit=1");
   const commandId = randomUUID();
   const envelope = {
-    clientId: stored.clientId,
+    clientId: clientId(),
     commandId,
     epoch,
     baseRevision: revision,
     payload,
   };
   try {
-    return await request(
-      origin,
+    return await send(
       payload.kind === "agentUndo" ? "/undo" : "/apply",
       envelope,
     );
@@ -239,8 +212,8 @@ async function direct(origin, stored, payload) {
 function format(data, json) {
   if (typeof data === "string") return data.trimEnd();
   if (json || !process.stdout.isTTY) return JSON.stringify(data);
-  if (data.mode && data.apiVersion && data.latencyMs !== undefined)
-    return `${data.server} · ${data.mode} · CLI ${data.cliVersion} · server ${data.version} · API v${data.apiVersion} · ${data.latencyMs} ms`;
+  if (data.mode && data.latencyMs !== undefined)
+    return `${data.server} · ${data.mode} · CLI ${data.cliVersion} · server ${data.serverVersion} · auth ${data.auth.active ? data.auth.type : "none"} · ${data.latencyMs} ms`;
   if (typeof data.message === "string")
     return data.message + (data.undoId ? "\nUndo: " + data.undoId : "");
   if (Array.isArray(data.items))
@@ -293,25 +266,65 @@ try {
       help((command === "help" ? positionals.slice(1) : positionals).join(" ")),
     );
   } else if (command === "config") {
-    if (operation === "show" && !argument) result = config();
+    const stored = config();
+    if (!operation) {
+      result = saveConnection(
+        await guidedConnection(
+          values.server,
+          selectedServer(values, stored),
+          stored.auth,
+        ),
+        { confirm: true },
+      );
+    } else if (operation === "show" && !argument)
+      result = configSummary(stored);
     else if (
       operation === "set" &&
       argument === "server" &&
       extra.length === 1
     ) {
-      const stored = config();
+      const origin = serverOrigin(extra[0]);
+      const auth = authenticationFor(origin, stored.auth);
+      await verifyConnection(origin, auth);
+      result = saveConnection({ origin, auth });
+    } else if (
+      operation === "auth" &&
+      argument === "set" &&
+      extra.length === 1
+    ) {
+      const replacement = await configureAuthentication(
+        extra[0],
+        selectedServer(values, stored),
+      );
+      const { origin } = replacement;
+      const auth = authenticationFor(origin, replacement);
+      await verifyConnection(origin, replacement);
+      result = saveConnection({ origin, auth, replacement }, { confirm: true });
+    } else if (operation === "auth" && argument === "show" && !extra.length) {
+      const server = selectedServer(values, stored);
+      const auth = authenticationFor(
+        server === undefined ? undefined : serverOrigin(server),
+        stored.auth,
+      );
+      result = authenticationStatus(auth, stored.auth);
+    } else if (operation === "auth" && argument === "clear" && !extra.length) {
+      if (stored.auth) {
+        delete stored.auth;
+        save(stored);
+      }
       result = {
-        server: serverOrigin(extra[0]),
-        clientId: stored.clientId ?? randomUUID(),
+        message:
+          "Saved authentication cleared. Environment credentials are still honored.",
       };
-      save(result);
-    } else usage("Use planner config set server <URL> or planner config show.");
+    } else
+      usage(
+        "Run planner config to connect, or planner config --help for other options.",
+      );
   } else {
     const stored = config();
-    const origin = serverOrigin(
-      values.server ?? process.env.PLANNER_SERVER ?? stored.server,
-    );
-    const send = (path, body) => request(origin, path, body);
+    const origin = serverOrigin(selectedServer(values, stored));
+    const auth = authenticationFor(origin, stored.auth);
+    const send = requester(origin, auth);
     if (command === "agent" && operation === "init" && !extra.length) {
       const documents = await Promise.all(
         ["AGENTS.md", "MEMORY.md"].map(async (name) => ({
@@ -343,32 +356,11 @@ try {
         result = { name: saved.name, version: saved.version };
       }
     } else if (command === "doctor" && !operation) {
-      const start = performance.now();
-      const { apiVersion, mode, version } = await send("/describe");
-      if (apiVersion !== 2)
-        throw new CliError(
-          "API_VERSION",
-          "This server does not provide Agent API v2. Upgrade Personal Planner and the CLI together.",
-          5,
-          {
-            server: origin,
-            cliVersion: packageInfo.version,
-            serverVersion: version,
-            apiVersion,
-            mode,
-          },
-        );
-      const { epoch, revision } = await send("/workspace?limit=1");
       result = {
         server: origin,
-        apiVersion,
-        mode,
-        version,
-        serverVersion: version,
         cliVersion: packageInfo.version,
-        epoch,
-        revision,
-        latencyMs: Math.round(performance.now() - start),
+        auth: authenticationStatus(auth, stored.auth),
+        ...(await verifyConnection(origin, auth)),
       };
     } else if (command === "describe" && !operation) {
       result = await send("/describe");
@@ -443,12 +435,8 @@ try {
               usage("Revisions must be nonnegative integers.");
             return Number(value);
           };
-          if (!stored.clientId) {
-            stored.clientId = randomUUID();
-            save(stored);
-          }
           const identity = {
-            clientId: stored.clientId,
+            clientId: clientId(),
             commandId: randomUUID(),
             epoch: staged.workspace.epoch,
             baseRevision: revision(
@@ -523,7 +511,7 @@ try {
               attention: values.attention,
             }
           : { kind: "complete", id: argument };
-      result = await direct(origin, stored, {
+      result = await direct(send, {
         kind: "agentBatch",
         summary: operation === "add" ? "CLI 新建事项" : "CLI 完成事项",
         actions: [action],
@@ -580,7 +568,7 @@ try {
       const project = values.link
         ? await send(route("/items/resolve", { name: values.link }))
         : undefined;
-      result = await direct(origin, stored, {
+      result = await direct(send, {
         kind: "agentBatch",
         summary: capture ? "CLI 记下原文" : "CLI 保存记录",
         actions: [
@@ -599,7 +587,7 @@ try {
       result = await send(route("/agent-activity", { offset: values.offset }));
     } else if (["preview", "apply", "undo"].includes(command) && !argument) {
       if (command === "undo" && operation && !values.file)
-        result = await direct(origin, stored, {
+        result = await direct(send, {
           kind: "agentUndo",
           targetId: operation,
         });

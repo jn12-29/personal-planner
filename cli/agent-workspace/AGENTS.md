@@ -1,6 +1,6 @@
 # Personal Planner 使用约定
 
-在能访问工作区的设备运行 `planner doctor` 确认连接。用 `planner --help` 查命令，接手陌生工作区时可用 `planner overview` 看当前安排和查询线索。核对事实用相关事项、原始记录或期间查询。
+在能访问工作区的设备运行 `planner doctor` 确认连接。首次交互式接入使用 `planner config`，无人值守任务使用部署方注入的环境凭证。用 `planner --help` 查命令，接手陌生工作区时可用 `planner overview` 看当前安排和查询线索。核对事实用相关事项、原始记录或期间查询。
 
 ## 工作备忘
 

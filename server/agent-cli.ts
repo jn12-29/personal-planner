@@ -52,7 +52,7 @@ function send(socketPath: string, path: string, body?: string) {
     const req = request(
       {
         socketPath,
-        path: "/v2" + path,
+        path: "/api/agent" + path,
         method: body === undefined ? "GET" : "POST",
         headers:
           body === undefined ? {} : { "Content-Type": "application/json" },

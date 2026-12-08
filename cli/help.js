@@ -1,15 +1,43 @@
 const topics = {
+  config: [
+    "planner config [--server URL]\nplanner config show\nplanner config auth --help",
+    "Connect to a workspace. The setup checks reachability, suggests authentication when the gateway identifies it, and saves only after verifying the workspace. For scripts with environment credentials, use planner doctor to verify or planner config set server <URL> to save the address after verification.",
+  ],
   "config set": [
     "planner config set server <http(s)://HOST:PORT>",
-    "Persist the server address and create a stable client UUID. Inspect it with planner config show.",
+    "Verify the server using any applicable saved or environment credentials, then save the address. Run planner config for guided setup.",
   ],
   "config show": [
     "planner config show",
-    "Print the saved address and client UUID.",
+    "Print the saved address, client UUID and authentication status. Credentials are hidden.",
+  ],
+  "config auth": [
+    "planner config auth set cloudflare|bearer|basic|custom [--server HTTPS_ORIGIN]",
+    "planner config auth show [--server HTTPS_ORIGIN]\nplanner config auth clear",
+    "Run planner config for first-time setup. To rotate credentials, set prompts for hidden input, verifies the new credentials and then replaces the saved profile. Show reports the effective profile without credentials. Clear removes saved authentication. Environment credentials stay in the environment.",
+    `For unattended use, inject PLANNER_AUTH_ORIGIN and PLANNER_AUTH_TYPE with these variables:
+  cloudflare  PLANNER_CF_CLIENT_ID, PLANNER_CF_CLIENT_SECRET
+  bearer      PLANNER_BEARER_TOKEN
+  basic       PLANNER_BASIC_USERNAME, PLANNER_BASIC_PASSWORD
+  custom      PLANNER_AUTH_HEADERS (JSON object of header names and string values)
+
+The environment profile takes precedence at its bound origin. Without a saved address, PLANNER_AUTH_ORIGIN can also select the workspace. Use --server or PLANNER_SERVER to select another address explicitly. Credentials travel only to their bound HTTPS origin. The CLI stops at redirects.`,
+  ],
+  "config auth set": [
+    "planner config auth set cloudflare|bearer|basic|custom [--server HTTPS_ORIGIN]",
+    "Enter and verify new credentials before saving the profile and its workspace address. Custom accepts one JSON object of header names and values. For unattended use, see planner config auth --help.",
+  ],
+  "config auth show": [
+    "planner config auth show [--server HTTPS_ORIGIN]",
+    "Show the authentication preset, origin, source and status without credential values.",
+  ],
+  "config auth clear": [
+    "planner config auth clear",
+    "Remove the stored authentication profile. Injected environment credentials remain available.",
   ],
   doctor: [
     "planner doctor [--server URL]",
-    "Connect to the configured workspace and report its mode, revision, epoch, version, API version and latency.",
+    "Verify the workspace and report authentication status, mode, revision, epoch, CLI and server versions, and latency. Diagnose failures without changing saved settings.",
   ],
   describe: [
     "planner describe --json",
@@ -138,15 +166,21 @@ const statusHelp =
   "Exit status: 0 success, 2 invalid input, 3 access denied, 4 conflict, 5 connection or service failure.";
 
 export function help(topic) {
-  if (topic && topics[topic]) {
-    return topics[topic].join("\n\n") + "\n\n" + statusHelp;
+  const entry = Object.hasOwn(topics, topic)
+    ? topics[topic]
+    : topic.startsWith("config auth set ")
+      ? topics["config auth set"]
+      : undefined;
+  if (entry) {
+    return entry.join("\n\n") + "\n\n" + statusHelp;
   }
   return `planner — query and update your self-hosted Personal Planner workspace
 
 Connect:
-  planner config set server http://PLANNER_HOST:PORT
-  planner doctor                 Confirm the workspace mode and server version
+  planner config [--server URL]   Verify and save a workspace connection
+  planner doctor                 Diagnose the selected connection
   planner config show            Show the saved connection
+  planner config auth --help     Set, inspect or clear HTTPS authentication
   planner agent init [DIRECTORY] Copy the workspace agent guide and memo
 
 Read:
@@ -172,8 +206,9 @@ Write:
   changes --help                  Stage changes from a short JSON intent
   agent write --help              Update a shared guide or memo
 
-Use planner <command> --help for parameters. --server overrides PLANNER_SERVER,
-then the saved address. Pipe input to preview, apply or undo to send an exact
+Use planner <command> --help for parameters. The address comes from --server,
+PLANNER_SERVER, the saved address, or PLANNER_AUTH_ORIGIN, in that order.
+Pipe input to preview, apply or undo to send an exact
 envelope. Redirected output is JSON unless a command documents text output.
 
 Read current state and time zone before writing. Distinguish recorded facts from

@@ -180,7 +180,7 @@ export function useChangeReviewSync({
       const input = body(draft, false);
       setChecking(true);
       const pending = post<ChangeReviewResponse>(
-        "/agent/v2/changes/" + id + "/review",
+        "/agent/changes/" + id + "/review",
         input,
       );
       flight.current = pending;
@@ -223,7 +223,7 @@ export function useChangeReviewSync({
         setAttempt(input);
       }
       const result = await post<ChangeReviewResponse>(
-        "/agent/v2/changes/" + id + "/review",
+        "/agent/changes/" + id + "/review",
         input,
       );
       receive(result, input);

@@ -65,6 +65,17 @@ export async function temporary() {
   };
 }
 
+export function plannerTestEnv(directory: string) {
+  return {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^PLANNER_(SERVER$|AUTH_|CF_|BEARER_|BASIC_)/.test(key),
+      ),
+    ),
+    XDG_CONFIG_HOME: directory,
+  };
+}
+
 export async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -81,7 +92,7 @@ export function agentRequest(dataDir: string, path: string, body?: object) {
     const req = request(
       {
         socketPath: agentSocketPath(dataDir),
-        path: "/v2" + path,
+        path: "/api/agent" + path,
         method: body ? "POST" : "GET",
         headers: body ? { "Content-Type": "application/json" } : {},
       },

@@ -31,18 +31,16 @@ import {
 import { reject } from "./errors.ts";
 import { formatError, integer, jsonRequests, notFound } from "./http-json.ts";
 import { plannerReads } from "./planner-reads.ts";
-import { bootstrap, paths, resolveNamedItem } from "./queries.ts";
+import { paths, resolveNamedItem } from "./queries.ts";
 import { recordPage } from "./records.ts";
 import { overviewMarkdown } from "./workspace-context.ts";
 import { changeRoutes, changeSchemas } from "./change-routes.ts";
 
 const writes = ["preview", "apply", "undo"] as const;
 
-export function agentRoutes(
-  db: DatabaseSync,
-  mode: Bootstrap["mode"],
-  prefix: "/v2" | "/api/agent/v2",
-) {
+const prefix = "/api/agent";
+
+export function agentRoutes(db: DatabaseSync, mode: Bootstrap["mode"]) {
   const routes = express.Router();
   routes.get("/items/resolve", (req, res) => {
     const value = req.query.name;
@@ -62,7 +60,6 @@ export function agentRoutes(
   routes.use(changeRoutes(db));
   routes.get("/describe", (_req, res) =>
     res.json({
-      apiVersion: 2,
       product: productName,
       mode,
       version: packageInfo.version,
@@ -153,62 +150,45 @@ export function agentRoutes(
       scope === "active"
         ? activeSql
         : activeSql + " AND attention = 'inbox' AND lifecycle = 'open'";
-    const paged =
-      prefix !== "/v2" ||
-      req.query.limit !== undefined ||
-      req.query.offset !== undefined;
-    if (!paged && scope === "active") {
-      res.json(bootstrap(db, mode, packageInfo.version));
-    } else if (!paged) {
-      res.json({
-        ...head(db),
-        mode,
-        version: packageInfo.version,
-        settings: settings(db),
-        items: items(db, where),
-        records: recordPage(db, { scope: "inbox", limit: 50, bodyLimit: 1200 }),
-      });
-    } else {
-      const limit = integer(req.query.limit, 50);
-      const offset = integer(req.query.offset);
-      if (limit < 1 || limit > 200)
-        reject("BAD_QUERY", "每页事项数量须为 1 至 200。");
-      const rows = items(
-        db,
-        where + " ORDER BY sibling_rank, id LIMIT ? OFFSET ?",
-        limit,
-        offset,
-      );
-      const total = Number(
-        db.prepare("SELECT count(*) AS n FROM items WHERE " + where).get()!.n,
-      );
-      res.json({
-        ...head(db),
-        mode,
-        version: packageInfo.version,
-        settings: settings(db),
-        items: rows,
-        childCounts:
-          scope === "active"
-            ? childCounts(
-                db,
-                rows.map(({ id }) => id),
-              )
-            : {},
-        total,
-        nextOffset: offset + rows.length < total ? offset + rows.length : null,
-        ...(scope === "inbox"
-          ? {
-              records: recordPage(db, {
-                scope: "inbox",
-                offset,
-                limit,
-                bodyLimit: 1200,
-              }),
-            }
-          : {}),
-      });
-    }
+    const limit = integer(req.query.limit, 50);
+    const offset = integer(req.query.offset);
+    if (limit < 1 || limit > 200)
+      reject("BAD_QUERY", "每页事项数量须为 1 至 200。");
+    const rows = items(
+      db,
+      where + " ORDER BY sibling_rank, id LIMIT ? OFFSET ?",
+      limit,
+      offset,
+    );
+    const total = Number(
+      db.prepare("SELECT count(*) AS n FROM items WHERE " + where).get()!.n,
+    );
+    res.json({
+      ...head(db),
+      mode,
+      version: packageInfo.version,
+      settings: settings(db),
+      items: rows,
+      childCounts:
+        scope === "active"
+          ? childCounts(
+              db,
+              rows.map(({ id }) => id),
+            )
+          : {},
+      total,
+      nextOffset: offset + rows.length < total ? offset + rows.length : null,
+      ...(scope === "inbox"
+        ? {
+            records: recordPage(db, {
+              scope: "inbox",
+              offset,
+              limit,
+              bodyLimit: 1200,
+            }),
+          }
+        : {}),
+    });
   });
   for (const action of writes) {
     routes.post("/" + action, (req, res) => {
@@ -263,7 +243,7 @@ export async function startAgent(
   app.set("env", "production");
   app.disable("x-powered-by");
   app.use(jsonRequests);
-  app.use("/v2", agentRoutes(db, mode, "/v2"));
+  app.use(prefix, agentRoutes(db, mode));
   app.use(notFound, formatError);
   const server = createServer(app);
   server.listen(path);

@@ -24,22 +24,24 @@ npm start
 
 ## 连接 Shell Agent
 
-在能打开工作区的设备上安装或升级正式版 CLI。重装会保留已保存的地址和 clientId。
+在能打开工作区的设备上安装与服务端同版本的 CLI。重装会保留已验证的连接设置。
 
 ```sh
 npm install -g https://github.com/jn12-29/personal-planner/releases/latest/download/planner-cli.tgz
 ```
 
-首次连接时，填写浏览器使用的工作区地址。以下命令使用本机默认地址。
+首次运行 `planner config`，输入浏览器使用的工作区地址。CLI 会检查连通性，按需推荐认证并引导验证。也可以从网页「设置 → Personal Agent」复制带地址的连接命令。
 
 ```sh
-planner config set server http://127.0.0.1:5173
+planner config
 planner doctor
 ```
 
+换密钥时可用 `planner config auth set`，无人值守 Agent 可用环境变量注入凭证。 [CLI 认证和轮换](docs/AGENT_GUIDE.md#认证)
+
 在「设置 → Personal Agent」查看或修改 `AGENTS.md` 与 `MEMORY.md`。外部 Agent 可用 `planner agent read` 读取当前文件，或用 `planner agent init` 将这两份文件复制到工作目录。
 
-从 1.x 升级时，将服务端和 CLI 一起更新至 2.0。Agent 使用 API v2，并通过短 JSON 意图送审。 [升级步骤](docs/OPERATIONS.md#发布与回滚)
+更新时使用同一发布版本的服务端和 CLI。 [升级步骤](docs/OPERATIONS.md#发布与回滚)
 
 预发行版使用对应 Release 的固定 tag 下载地址。Agent 可以用事项名称或路径描述建议，直接用 `planner changes load` 送审，再交给你在网页编辑、预览和应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 

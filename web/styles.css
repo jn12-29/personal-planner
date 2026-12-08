@@ -1133,6 +1133,16 @@ kbd {
   font-weight: 630;
   margin: 0 0 7px;
 }
+.agent-connect-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.agent-connect-command input {
+  min-width: 0;
+  font-family: ui-monospace, monospace;
+}
 .setting-row {
   display: flex;
   justify-content: space-between;

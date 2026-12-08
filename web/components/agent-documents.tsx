@@ -16,7 +16,7 @@ function DocumentEditor({
   name: AgentDocumentName;
   close: () => void;
 }) {
-  const path = "/agent/v2/documents/" + name;
+  const path = "/agent/documents/" + name;
   const resource = useResource<AgentDocument>(path);
   const [latest, setLatest] = useState<AgentDocument>();
   const [draft, setDraft] = useState<string>();

@@ -941,6 +941,11 @@ test("agent documents — settings edit persists and protects a newer version", 
       .getByRole("button", { name: "设置", exact: true })
       .filter({ visible: true }),
   );
+  const command = page.getByRole("textbox", { name: "CLI 连接命令" });
+  await expect(command).toHaveValue(`planner config --server "${host.origin}"`);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await activate(page.getByRole("button", { name: "复制命令", exact: true }));
+  await expect(command).toBeFocused();
   await activate(page.getByRole("button", { name: "AGENTS.md", exact: true }));
   const agents = page.getByRole("dialog", { name: "AGENTS.md" });
   const guide = agents.getByRole("textbox", { name: "AGENTS.md 正文" });
@@ -954,7 +959,7 @@ test("agent documents — settings edit persists and protects a newer version", 
   const memory = page.getByRole("dialog", { name: "MEMORY.md" });
   const memo = memory.getByRole("textbox", { name: "MEMORY.md 正文" });
   await expect(memo).toHaveValue(/Personal Planner 备忘录/);
-  const path = host.origin + "/api/agent/v2/documents/MEMORY.md";
+  const path = host.origin + "/api/agent/documents/MEMORY.md";
   const current = await (await page.request.get(path)).json();
   const otherEdit = await page.request.post(path, {
     headers: { Origin: host.origin },
@@ -1881,7 +1886,7 @@ test("A12 — month agenda follows the visible month and date edits", async ({
     await page.request.get(host.origin + "/api/bootstrap")
   ).json();
   const response = await page.request.post(
-    host.origin + "/api/agent/v2/apply",
+    host.origin + "/api/agent/apply",
     {
       headers: { Origin: host.origin },
       data: {
@@ -2155,7 +2160,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   expect((await start()).revision).toBe(before.revision);
   const view = async () =>
     (
-      await page.request.get(host.origin + "/api/agent/v2/changes/" + file.id)
+      await page.request.get(host.origin + "/api/agent/changes/" + file.id)
     ).json();
   await expect
     .poll(async () => (await view()).groups[0].final[0].title)
@@ -2253,7 +2258,7 @@ test("T19 T20 — timeline dates, field-specific editing and undated items", asy
   const further = { id: randomUUID(), title: "跨年安排" };
   const pending = { id: randomUUID(), title: "不设日期的当前事项" };
   const futureDay = addDays(today, 40);
-  const updated = await page.request.post(host.origin + "/api/agent/v2/apply", {
+  const updated = await page.request.post(host.origin + "/api/agent/apply", {
     headers: { Origin: host.origin },
     data: {
       clientId: randomUUID(),
@@ -2541,7 +2546,7 @@ for (const [latency, interrupted] of [
   }, info) => {
     page.setDefaultTimeout(9000);
     await ready(page, host.origin);
-    const path = "/api/agent/v2/changes/";
+    const path = "/api/agent/changes/";
     const json = async (uri: string) =>
       (await page.request.get(host.origin + uri)).json();
     const post = (uri: string, data: object) =>
@@ -2562,7 +2567,7 @@ for (const [latency, interrupted] of [
       oldRoot = randomUUID(),
       newRoot = randomUUID(),
       removed = randomUUID();
-    const setup = await post("/api/agent/v2/apply", {
+    const setup = await post("/api/agent/apply", {
       clientId,
       commandId: randomUUID(),
       epoch,
@@ -2841,7 +2846,7 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
   host,
 }) => {
   await ready(page, host.origin);
-  const base = "/api/agent/v2/changes/";
+  const base = "/api/agent/changes/";
   const boot = async () =>
     (await page.request.get(host.origin + "/api/bootstrap")).json();
   const post = (uri: string, data: object) =>

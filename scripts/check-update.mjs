@@ -211,7 +211,7 @@ async function checkDocs() {
   const areas = [
     [/^(?:web|shared|server)\//, "功能和操作", ["design/PRODUCT_SPEC.md"]],
     [
-      /^cli\/(?:planner|help)\.js$|^shared\/(?:change-intents|commands)\.ts$|^server\/(?:agent|agent-cli|change-routes)\.ts$/,
+      /^cli\/[^/]+\.js$|^shared\/(?:change-intents|commands)\.ts$|^server\/(?:agent|agent-cli|change-routes)\.ts$/,
       "CLI 和 Agent API",
       ["cli/help.js", "docs/AGENT_GUIDE.md"],
     ],
