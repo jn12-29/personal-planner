@@ -132,6 +132,7 @@ npm start
 1. 让已打开的页面完成同步，创建备份并记录快照路径。保留可运行的旧代码、构建和 Node 版本。
 2. 用隔离数据验证目标版本的安装、测试及生产构建。需要升级 schema 时，服务会在迁移前再生成快照。
 3. 切换后用当前版本的生产配置启动服务，并同步安装同一发布版本的 CLI。检查原本机和 Tailnet 地址、工作区及版本。浏览器刷新原地址可继续使用同一来源下的本机草稿。
+4. 推送部署所用提交，核对该提交的 GitHub Verify，通过后发布同版本 GitHub Release 并验证 CLI 下载。
 
 CLI 和服务端的 Agent API 一起更新。升级前保存可恢复的快照，验证数据库迁移后再切换。JSON 导入使用当前导出格式，数据恢复以已验证的 SQLite 快照为准。
 
@@ -151,7 +152,7 @@ npm run restore -- --preserve-schema "/absolute/path/to/pre-upgrade-snapshot"
 
 改动交付前运行 `npm run check:update`。脚本只读检查版本、远端分支和 Verify、本机 CLI、生产服务与最近快照，以及 Tag 和 Release 附件。GitHub 检查使用 `gh`。部署检查对照 launchd 启动时间和源码修改时间，并比对生产入口实际提供的网页资源。使用 `-- --config PATH` 可指定自定义生产配置。
 
-脚本按最近版本 Tag 以来的改动提示需核对的文档。用 `npm run check:update -- --base REF` 可指定比较基线。交付时核对说明中的命令和行为，并以本轮实际测试结果为准。是否公开发行以本次任务目标为准。
+脚本按最近版本 Tag 以来的改动提示需核对的文档。用 `npm run check:update -- --base REF` 可指定比较基线。交付时核对说明中的命令和行为，并以本轮实际测试结果为准。正式部署默认包含同版本 GitHub Release，沿用仓库现有可见性。
 
 ### 版本管理
 
@@ -178,6 +179,6 @@ npm install -g --prefix /absolute/path/to/empty-prefix ./release/planner-cli.tgz
 /absolute/path/to/empty-prefix/bin/planner --version
 ```
 
-发布说明包含 commit、最低 Node 版本、接口与配置变更、安装和恢复步骤。得到发布授权后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
+发布说明包含 commit、最低 Node 版本、接口与配置变更、安装和恢复步骤。正式部署验收和对应提交的 Verify 均通过后，将对应 tag 的源码及同一份 `planner-cli.tgz`、`SHA256SUMS` 发布到 GitHub。让 `latest` 指向生产正式版，使网页的 CLI 安装入口提供匹配版本。已发布版本的修改使用新版本号。公开前核查仓库历史、附件、截图和许可证。
 
 正式版发布后，在无登录凭据的环境验证 README 的安装命令。每个已发布的预发行版使用该版附件链接，路径为 `releases/download/TAG/planner-cli.tgz`，其中 `TAG` 是发行页面显示的 tag。 [GitHub Releases](https://github.com/jn12-29/personal-planner/releases)
