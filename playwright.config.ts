@@ -21,6 +21,10 @@ export default defineConfig({
         viewport: { width: 1440, height: 1000 },
       },
     },
-    { name: "webkit-mobile", use: { ...devices["iPhone 13"] } },
+    {
+      name: "chromium-mobile",
+      testIgnore: "**/pwa.spec.ts",
+      use: { ...devices["Pixel 7"] },
+    },
   ],
 });

@@ -734,7 +734,7 @@ test("A07 A09 — cross-group drag and explicit selection, ordering and membersh
     ["Second capture", "inbox"],
   ]);
   await ready(page, host.origin);
-  const touch = testInfo.project.name === "webkit-mobile";
+  const touch = testInfo.project.use.hasTouch ?? false;
   const activate = (control: Locator) =>
     touch ? control.tap() : control.click();
   await dragPointer(
@@ -934,7 +934,7 @@ test("agent documents — settings edit persists and protects a newer version", 
   host,
 }, testInfo) => {
   const activate = (locator: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? locator.tap() : locator.click();
+    testInfo.project.use.hasTouch ? locator.tap() : locator.click();
   await ready(page, host.origin);
   await activate(
     page
@@ -1011,7 +1011,7 @@ test("A16 — trash is loaded on entry and pages whole deletion batches", async 
       trashRequests.push(url.searchParams.get("offset")!);
   });
   const activate = (locator: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? locator.tap() : locator.click();
+    testInfo.project.use.hasTouch ? locator.tap() : locator.click();
   await ready(page, host.origin);
   await activate(nav(page, "历史"));
   await expect(page.getByText("这里暂时没有记录。")).toBeVisible();
@@ -1040,15 +1040,15 @@ test.describe("large fixture", () => {
     const recordFirst: number[] = [];
     const requests: number[] = [];
     const planBytes: number[] = [];
-    const mobile = testInfo.project.name === "webkit-mobile";
+    const mobile = testInfo.project.use.isMobile;
     const activate = (locator: Locator) =>
       mobile ? locator.tap() : locator.click();
     for (let i = 0; i < 24; i++) {
       const context = await browser.newContext({
         timezoneId: "Asia/Shanghai",
         viewport: testInfo.project.use.viewport,
-        isMobile: testInfo.project.name === "webkit-mobile",
-        hasTouch: testInfo.project.name === "webkit-mobile",
+        isMobile: mobile,
+        hasTouch: testInfo.project.use.hasTouch,
       });
       try {
         const sample = await context.newPage();
@@ -1253,7 +1253,7 @@ test("A08 — sort all items, manually reorder, and reload", async ({
   await page.goto(host.origin + "/?view=tree");
   const titles = page.locator(".page [data-row] .row-title");
   await expect(titles).toHaveText(["项目 10", "项目 2", "项目 30"]);
-  const touch = testInfo.project.name === "webkit-mobile";
+  const touch = testInfo.project.use.hasTouch ?? false;
   const activate = (control: Locator) =>
     touch ? control.tap() : control.click();
   await activate(page.locator(".tree-sort > summary"));
@@ -1265,6 +1265,12 @@ test("A08 — sort all items, manually reorder, and reload", async ({
   await activate(page.getByRole("button", { name: /按名称/ }));
   await expect(titles).toHaveText(["项目 2", "项目 10", "项目 30"]);
   await expect(page.getByText("已按名称排序", { exact: true })).toBeVisible();
+  // The DOM order changes before the rows finish moving to their new positions.
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll(".page [data-row]")).every(
+      (row) => getComputedStyle(row).transform === "none",
+    ),
+  );
   await dragPointer(
     page,
     row(page, "项目 10").locator(".drag-handle"),
@@ -1307,7 +1313,7 @@ test("A07 A12 — drag across planning groups and onto dates", async ({
   });
   expect(dateSetup.ok()).toBeTruthy();
   await ready(page, host.origin);
-  const touch = testInfo.project.name === "webkit-mobile";
+  const touch = testInfo.project.use.hasTouch ?? false;
   await dragPointer(
     page,
     row(page, "准备演示").locator(".drag-handle"),
@@ -1367,7 +1373,7 @@ test("A07 A08 A12 — tree drop and focus, independent membership, merged calend
     ["Calendar task", "now"],
   ]);
   await ready(page, host.origin);
-  const touch = testInfo.project.name === "webkit-mobile";
+  const touch = testInfo.project.use.hasTouch ?? false;
   const activate = (control: Locator) =>
     touch ? control.tap() : control.click();
   await activate(nav(page, "全部事项"));
@@ -1773,7 +1779,7 @@ test("record dates — month and day folds persist independently", async ({
   }
   db.close();
   const activate = (locator: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? locator.tap() : locator.click();
+    testInfo.project.use.hasTouch ? locator.tap() : locator.click();
   await ready(page, host.origin);
   await activate(nav(page, "随想记"));
   const december = page.getByRole("button", {
@@ -1842,7 +1848,7 @@ test("A12 — schedule list shows all upcoming dates without gaps", async ({
   create("已逾期的事项", { parentId: project, dueDate: addDays(today, -1) });
   db.close();
   const activate = (target: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? target.tap() : target.click();
+    testInfo.project.use.hasTouch ? target.tap() : target.click();
   await ready(page, host.origin);
   await activate(nav(page, "日程"));
   await activate(page.getByRole("button", { name: "列表", exact: true }));
@@ -1969,7 +1975,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
 }, testInfo) => {
   await ready(page, host.origin);
   const activate = (control: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? control.tap() : control.click();
+    testInfo.project.use.hasTouch ? control.tap() : control.click();
   const due = addDays(
     new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }),
     3,
@@ -2380,7 +2386,7 @@ test("T19 — compact timeline removes only empty date columns", async ({
   initial.db.close();
 
   const activate = (target: Locator) =>
-    testInfo.project.name === "webkit-mobile" ? target.tap() : target.click();
+    testInfo.project.use.hasTouch ? target.tap() : target.click();
   await ready(page, host.origin);
   await activate(nav(page, "日程"));
   const options = page.getByRole("group", { name: "时间线尺度" });

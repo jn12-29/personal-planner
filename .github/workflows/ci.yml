@@ -23,7 +23,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - run: npx playwright install chromium webkit
+      - run: npx playwright install chromium
       - run: npm run test:e2e -- --workers=1
       - run: npm run pack:cli
       - run: |

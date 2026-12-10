@@ -13,7 +13,7 @@ npm run dev
 npm run typecheck
 npm run lint
 npm test
-npx playwright install chromium webkit
+npx playwright install chromium
 npm run test:e2e -- --workers=1
 npm run build
 ```

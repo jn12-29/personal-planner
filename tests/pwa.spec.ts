@@ -3,11 +3,7 @@ import { serve } from "../server/http.js";
 import { certificate } from "./tls.ts";
 import { freePort, temporary } from "./helpers.ts";
 
-test("A17 — HTTPS shell cold offline, capture, reconnect and no API cache", async ({}, info) => {
-  test.skip(
-    info.project.name !== "chromium",
-    "Pinned ephemeral HTTPS fixture in Chromium.",
-  );
+test("A17 — HTTPS shell cold offline, capture, reconnect and no API cache", async () => {
   const storage = await temporary();
   const tls = await certificate(storage.directory);
   const host = await serve(
