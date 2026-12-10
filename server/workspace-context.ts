@@ -1,3 +1,5 @@
+import { readSnapshot } from "./db.ts";
+import { pendingContent } from "./change-proposals.ts";
 import { recordHeading } from "../shared/model.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { addDays, localDay } from "../shared/dates.ts";
@@ -125,15 +127,7 @@ export function overviewMarkdown(
     now?: Date;
   },
 ) {
-  db.exec("BEGIN");
-  try {
-    const result = renderOverview(db, version, options);
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  return readSnapshot(db, () => renderOverview(db, version, options));
 }
 
 function renderOverview(
@@ -404,19 +398,24 @@ function renderOverview(
     `planner review ${days}` + recordScope,
     1250,
   );
-  const suggestion = db
-    .prepare(
-      "SELECT json_extract(data,'$.file.title') AS title FROM change_sets WHERE state='open'",
-    )
-    .get();
+  const suggestions = pendingContent(db, "all", "", undefined, {
+    itemId,
+  }).rows.map((row) => {
+    const fields =
+      row.effective && "fields" in row.effective
+        ? " · " + JSON.stringify(row.effective.fields)
+        : "";
+    return (
+      inline(clip(row.groupTitle + " · " + row.title + fields, 180)) +
+      " · 尚未应用"
+    );
+  });
   section(
-    "待审阅变更文件",
-    suggestion
-      ? [inline(clip(String(suggestion.title), 90)) + " · 尚未应用"]
-      : [],
-    Number(!!suggestion),
+    "待审阅建议",
+    suggestions.slice(0, limit),
+    suggestions.length,
     "planner changes show",
-    600,
+    900,
   );
   output.push(
     "## 深入查询",

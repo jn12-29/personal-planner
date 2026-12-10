@@ -29,9 +29,40 @@ function storeLocal(id: string, type: "draft" | "commit", value?: object) {
 }
 function same(a: ChangeDraft, b: ChangeDraft) {
   return (
-    JSON.stringify([a.selected, a.edits]) ===
-    JSON.stringify([b.selected, b.edits])
+    JSON.stringify([...a.selected].sort()) ===
+      JSON.stringify([...b.selected].sort()) &&
+    JSON.stringify(a.edits.map((e) => JSON.stringify(e)).sort()) ===
+      JSON.stringify(b.edits.map((e) => JSON.stringify(e)).sort())
   );
+}
+
+// Reapply only the fields and selections changed on this device.
+function mergeDraft(
+  base: ChangeDraft,
+  local: ChangeDraft,
+  remote: ChangeDraft,
+): ChangeDraft {
+  const selected = new Set(remote.selected);
+  for (const id of base.selected)
+    if (!local.selected.includes(id)) selected.delete(id);
+  for (const id of local.selected)
+    if (!base.selected.includes(id)) selected.add(id);
+  const key = (edit: ChangeDraft["edits"][number]) =>
+    [edit.groupId, edit.action, edit.key].join("/");
+  const index = (draft: ChangeDraft) =>
+    new Map(draft.edits.map((edit) => [key(edit), edit]));
+  const before = index(base),
+    after = index(local),
+    edits = index(remote);
+  for (const k of before.keys()) if (!after.has(k)) edits.delete(k);
+  for (const [k, edit] of after)
+    if (JSON.stringify(before.get(k)) !== JSON.stringify(edit))
+      edits.set(k, edit);
+  return {
+    revision: remote.revision,
+    selected: [...selected],
+    edits: [...edits.values()],
+  };
 }
 
 export function useChangeReviewSync({
@@ -49,16 +80,17 @@ export function useChangeReviewSync({
   open: boolean;
   refresh: () => void;
 }) {
-  const [draft, setDraft] = useState(
-    () => readLocal<ChangeDraft>(id, "draft") ?? serverDraft,
+  const [saved] = useState(() =>
+    readLocal<{ draft: ChangeDraft; base: ChangeDraft }>(id, "draft"),
   );
-  const [base, setBase] = useState(serverDraft);
-  const baseRef = useRef(serverDraft);
+  const [draft, setDraft] = useState(saved?.draft ?? serverDraft);
+  const [base, setBase] = useState(saved?.base ?? serverDraft);
+  const baseRef = useRef(base);
   const client = useState(uuid)[0];
   const [checking, setChecking] = useState(false);
   const [failure, setFailure] = useState<CommandError>();
   const [conflict, setConflict] = useState(
-    draft.revision !== base.revision && !same(draft, base),
+    draft.revision !== serverDraft.revision && !same(draft, serverDraft),
   );
   const [checked, setChecked] = useState<
     ChangeReviewResponse & { revision: number }
@@ -71,7 +103,10 @@ export function useChangeReviewSync({
   const flight = useRef<Promise<ChangeReviewResponse> | null>(null);
   const dirty = !same(draft, base);
   const current =
-    checked && same(checked.draft, draft) && checked.revision >= head.revision
+    checked &&
+    checked.draft.revision === draft.revision &&
+    same(checked.draft, draft) &&
+    checked.revision >= head.revision
       ? checked
       : undefined;
 
@@ -84,7 +119,7 @@ export function useChangeReviewSync({
     if (busy.current || attempt) return;
     setDraft(next);
     setFailure(
-      storeLocal(id, "draft", next)
+      storeLocal(id, "draft", { draft: next, base: baseRef.current })
         ? undefined
         : {
             code: "LOCAL_STORAGE",
@@ -120,8 +155,16 @@ export function useChangeReviewSync({
   function receive(result: ChangeReviewResponse, input: ChangeReviewRequest) {
     accept(result.draft);
     setDraft((latest) => {
-      const next = { ...latest, revision: result.draft.revision };
-      storeLocal(id, "draft", same(next, result.draft) ? undefined : next);
+      const next = same(latest, { ...input, revision: input.draftRevision })
+        ? result.draft
+        : { ...latest, revision: result.draft.revision };
+      storeLocal(
+        id,
+        "draft",
+        same(next, result.draft)
+          ? undefined
+          : { draft: next, base: result.draft },
+      );
       return next;
     });
     setChecked({
@@ -180,7 +223,7 @@ export function useChangeReviewSync({
       const input = body(draft, false);
       setChecking(true);
       const pending = post<ChangeReviewResponse>(
-        "/agent/changes/" + id + "/review",
+        "/agent/changes/review",
         input,
       );
       flight.current = pending;
@@ -208,12 +251,16 @@ export function useChangeReviewSync({
     failure,
   ]);
 
-  async function apply() {
-    if (!ready || busy.current || conflict || !draft.selected.length)
+  async function apply(selected: string[]) {
+    if (
+      !ready ||
+      busy.current ||
+      (!attempt && (conflict || !draft.selected.length))
+    )
       return undefined;
     busy.current = true;
     setApplying(true);
-    const frozen = draft;
+    const frozen = { ...draft, selected };
     let input = attempt;
     try {
       if (!input) {
@@ -223,7 +270,7 @@ export function useChangeReviewSync({
         setAttempt(input);
       }
       const result = await post<ChangeReviewResponse>(
-        "/agent/changes/" + id + "/review",
+        "/agent/changes/review",
         input,
       );
       receive(result, input);
@@ -244,12 +291,16 @@ export function useChangeReviewSync({
   }
 
   function resolve(useServer: boolean) {
-    accept(serverDraft);
     const next = useServer
       ? serverDraft
-      : { ...draft, revision: serverDraft.revision };
+      : mergeDraft(baseRef.current, draft, serverDraft);
+    accept(serverDraft);
     setDraft(next);
-    storeLocal(id, "draft", useServer ? undefined : next);
+    storeLocal(
+      id,
+      "draft",
+      useServer ? undefined : { draft: next, base: serverDraft },
+    );
     setConflict(false);
     setFailure(undefined);
     setChecked(undefined);

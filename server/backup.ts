@@ -267,6 +267,10 @@ export async function restoreDatabase(
           db.prepare("UPDATE meta SET epoch = ? WHERE id = 1").run(
             randomUUID(),
           );
+        if (versionOf(db) >= 6)
+          db.exec(
+            "UPDATE change_sets SET data=json_set(data,'$.file.epoch',(SELECT epoch FROM meta)) WHERE state='open'",
+          );
         integrity(db);
       } finally {
         db.close();

@@ -4,6 +4,8 @@ import { idSchema } from "../shared/commands.ts";
 import type { SearchScope } from "../shared/model.ts";
 import { recordScopeSchema } from "../shared/records.ts";
 import { validDate } from "../shared/dates.ts";
+import { pendingContent } from "./change-proposals.ts";
+import { overlayRevision } from "./change-overlay.ts";
 import { agentActivity } from "./agent-activity.ts";
 import { PlannerError, reject } from "./errors.ts";
 import { integer } from "./http-json.ts";
@@ -36,17 +38,22 @@ export function plannerReads(db: DatabaseSync) {
     const depth = integer(req.query.depth, 4);
     if (!id.success || limit < 1 || limit > 100 || depth > 32)
       reject("BAD_QUERY", "主线或分页参数无效。");
-    res.json(
-      workspaceContext(db, id.data, {
+    res.json({
+      reviewRevision: overlayRevision(db),
+      ...workspaceContext(db, id.data, {
         ...dateRange(req.query),
         limit,
         depth,
         offset: integer(req.query.offset),
       }),
-    );
+    });
   });
   router.get("/items/:id", (req, res) => {
     const id = idSchema.safeParse(req.params.id);
+    if (id.success && req.query.scope === "pending") {
+      res.json(pendingContent(db, "item", "", id.data));
+      return;
+    }
     const item = id.success ? details(db, id.data) : null;
     if (!item) throw new PlannerError(404, "NOT_FOUND", "找不到该事项。");
     res.json(item);
@@ -59,6 +66,10 @@ export function plannerReads(db: DatabaseSync) {
   });
   router.get("/records/:id", (req, res) => {
     const id = idSchema.safeParse(req.params.id);
+    if (id.success && req.query.scope === "pending") {
+      res.json(pendingContent(db, "record", "", id.data));
+      return;
+    }
     const record = id.success ? getRecord(db, id.data) : null;
     if (!record) throw new PlannerError(404, "NOT_FOUND", "找不到该记录。");
     res.json({
@@ -119,7 +130,7 @@ export function plannerReads(db: DatabaseSync) {
     const scope = req.query.scope ?? "active";
     const q = req.query.q ?? "";
     if (
-      !["active", "history", "trash"].includes(String(scope)) ||
+      !["active", "history", "trash", "pending"].includes(String(scope)) ||
       typeof q !== "string" ||
       q.length > 512
     ) {
@@ -132,6 +143,16 @@ export function plannerReads(db: DatabaseSync) {
     const itemId = idSchema.optional().safeParse(req.query.item);
     if (!itemId.success) reject("BAD_QUERY", "事项范围无效。");
     const filters = { ...dateRange(req.query), itemId: itemId.data };
+    if (scope === "pending") {
+      const result = pendingContent(db, kind, q, undefined, filters);
+      res.json({
+        ...result,
+        total: result.rows.length,
+        nextOffset: offset + 50 < result.rows.length ? offset + 50 : null,
+        rows: result.rows.slice(offset, offset + 50),
+      });
+      return;
+    }
     const results =
       kind === "record"
         ? { rows: [], total: 0 }

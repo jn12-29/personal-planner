@@ -25,8 +25,10 @@ export const changeFileSchema = z.strictObject({
         id: idSchema,
         title: summary,
         reason: reason.default(""),
+        batchReason: reason.optional(),
         refs: z.array(recordSourceSchema).optional(),
         dependsOn: z.array(idSchema).default([]),
+        explicitDependencies: z.array(idSchema).optional(),
         actions: z.array(agentActionSchema).min(1),
       }),
     )
@@ -40,7 +42,9 @@ export const changeLoadSchema = z.strictObject({
     .max(255)
     .refine((value) => !/[\\/\x00-\x1f]/.test(value)),
   file: changeFileSchema,
-  replace: z.boolean().default(false),
+  replace: z
+    .strictObject({ id: idSchema, epoch: idSchema, revision })
+    .optional(),
 });
 export const editValueSchema = z.union([
   z.string().max(100_000),
@@ -80,6 +84,7 @@ const edit = z
   .strictObject({
     groupId: idSchema,
     action: z.number().int().nonnegative(),
+    contentId: idSchema.optional(),
     key: editKeySchema,
     value: editValueSchema.optional(),
     keep: z.boolean().optional(),
@@ -106,6 +111,9 @@ export const changeReviewSchema = changeSelectionSchema.extend({
 });
 export const changeSetSchema = z.strictObject({
   name: z.string(),
+  resolvedBy: z.record(idSchema, idSchema).optional(),
+  remaining: z.array(idSchema).optional(),
+  approval: z.literal(true).optional(),
   loadHash: z.string().optional(),
   file: changeFileSchema,
   loadedAt: z.iso.datetime(),
@@ -160,6 +168,7 @@ export interface ChangeField {
 }
 
 export interface ChangePreview extends CommandResult {
+  identity: ChangeSelection;
   selected: string[];
   required: string[];
   changes: ChangeDifference[];

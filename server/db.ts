@@ -19,6 +19,7 @@ const migrations = [
   new URL("./migrations/003-change-sets.sql", import.meta.url),
   new URL("./migrations/004-home-reminders.sql", import.meta.url),
   new URL("./migrations/005-agent-documents.sql", import.meta.url),
+  new URL("./migrations/006-change-overlay.sql", import.meta.url),
 ];
 export const schemaVersion = migrations.length;
 export const timeout = 5_000;
@@ -39,16 +40,35 @@ export function transaction<T>(
   db: DatabaseSync,
   run: () => T,
   rollback = false,
+  readOnly = false,
 ): T {
-  db.exec("BEGIN IMMEDIATE");
+  const nested = db.isTransaction;
+  db.exec(
+    nested
+      ? "SAVEPOINT planner_transaction"
+      : readOnly
+        ? "BEGIN"
+        : "BEGIN IMMEDIATE",
+  );
   try {
     const result = run();
-    db.exec(rollback ? "ROLLBACK" : "COMMIT");
+    if (nested) {
+      if (rollback) db.exec("ROLLBACK TO planner_transaction");
+      db.exec("RELEASE planner_transaction");
+    } else db.exec(rollback ? "ROLLBACK" : "COMMIT");
     return result;
   } catch (error) {
-    db.exec("ROLLBACK");
+    db.exec(
+      nested
+        ? "ROLLBACK TO planner_transaction; RELEASE planner_transaction"
+        : "ROLLBACK",
+    );
     throw error;
   }
+}
+
+export function readSnapshot<T>(db: DatabaseSync, read: () => T) {
+  return transaction(db, read, false, true);
 }
 
 export const versionOf = (db: DatabaseSync) =>

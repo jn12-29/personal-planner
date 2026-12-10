@@ -2214,11 +2214,6 @@ kbd {
   }
 }
 
-.change-intro {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 12px;
-}
 .modal:has(> .modal-surface > .change-review) {
   width: min(720px, calc(100vw - 26px));
   overflow: hidden;

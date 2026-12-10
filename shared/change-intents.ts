@@ -69,6 +69,7 @@ export const changeIntentLoadSchema = z.strictObject({
   context: z
     .strictObject({
       epoch: idSchema,
+      reviewRevision: z.number().int().nonnegative().optional(),
       revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     })
     .optional(),

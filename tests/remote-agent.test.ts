@@ -61,6 +61,28 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     const help = (await run(executable, ["apply", "--help"], cliOptions))
       .stdout;
     assert.match(help, /exact|same file and commandId/);
+    const reviewHelp = (
+      await run(executable, ["changes", "--help"], cliOptions)
+    ).stdout;
+    for (const command of [
+      "list",
+      "show",
+      "load",
+      "discard",
+      "edit",
+      "withdraw",
+      "preview",
+      "apply",
+    ])
+      assert.ok(reviewHelp.includes("planner changes " + command));
+    const recordHelp = (
+      await run(
+        executable,
+        ["record", "show", randomUUID(), "--help"],
+        cliOptions,
+      )
+    ).stdout;
+    assert.match(recordHelp, /--scope pending/);
     host = await serve(config, options);
     const origin = host.origin;
     assert.equal(
@@ -139,10 +161,17 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       describe.reads.includes("/api/agent/overview.md?days=7|30&item=UUID"),
     );
     assert.equal(describe.writes.apply.path, "/api/agent/apply");
-    assert.equal(
-      describe.writes.changesLoad.path,
-      "/api/agent/changes/load",
-    );
+    assert.equal(describe.writes.changesLoad.path, "/api/agent/changes/load");
+    for (const operation of [
+      "changesEdit",
+      "changesWithdraw",
+      "changesDiscard",
+    ])
+      assert.ok(
+        describe.schemas[describe.writes[operation].schema].required.includes(
+          "revision",
+        ),
+      );
     const alpha = await cli(
       "item",
       "add",
@@ -413,7 +442,11 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       JSON.stringify({
         id: file.id,
         name: "intent.json",
-        context: { epoch: before.epoch, revision: before.revision },
+        context: {
+          epoch: before.epoch,
+          revision: before.revision,
+          reviewRevision: before.reviewRevision,
+        },
         intent,
       }),
     );
@@ -424,7 +457,7 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
     assert.ok(!Object.hasOwn(staged, "loadHash"));
     assert.equal(file.groups[0].actions[0].parentId, item.id);
     assert.equal(staged.state, "open");
-    assert.equal(staged.url, "/?changes=" + file.id);
+    assert.equal(staged.url, "/?changes=pending");
     assert.equal(
       (await cli("workspace", "active", "--limit", "1")).revision,
       before.revision,
@@ -441,53 +474,126 @@ test("T07 T08 T09 — packed CLI uses the same HTTP access boundary as the brows
       ),
       { code: 2 },
     );
-    assert.equal((await cli("changes", "show")).file.id, file.id);
-    const draft = await fetch(
-      origin + "/api/agent/changes/" + file.id + "/draft",
-      {
-        method: "POST",
-        headers: { Origin: origin, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...staged.draft,
-          edits: [
-            {
-              groupId: file.groups[0].id,
-              action: 0,
-              key: "title",
-              value: "Title confirmed in browser",
-            },
-          ],
-        }),
-      },
-    );
+    assert.equal((await cli("changes", "show", file.id)).file.id, file.id);
+    const draft = await fetch(origin + "/api/agent/changes/review", {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        clientId: randomUUID(),
+        commandId: randomUUID(),
+        draftRevision: (await cli("changes", "list")).reviewRevision,
+        submit: false,
+        selected: staged.draft.selected,
+        epoch: before.epoch,
+        baseRevision: before.revision,
+        edits: [
+          {
+            groupId: file.groups[0].id,
+            action: 0,
+            key: "title",
+            value: "Title confirmed in browser",
+          },
+        ],
+      }),
+    });
     assert.equal(draft.status, 200);
     assert.equal(
       (await cli("changes", "show")).groups[0].final[0].title,
       "Title confirmed in browser",
     );
-    const preview = await cli("changes", "preview", file.id, "--all");
+    const preview = await cli("changes", "preview", "--all");
     assert.equal(preview.patch.items[0].title, "Title confirmed in browser");
-    assert.equal(preview.identity.draftRevision, 1);
-    await assert.rejects(
-      run(executable, ["changes", "apply", file.id], cliOptions),
-      { code: 2 },
-    );
+    assert.equal(preview.identity.draftRevision, 2);
+    await assert.rejects(run(executable, ["changes", "apply"], cliOptions), {
+      code: 2,
+    });
     const selectionPath = join(storage.directory, "selection.json");
-    await writeFile(selectionPath, JSON.stringify(preview.identity));
-    const executed = await cli(
-      "changes",
-      "apply",
-      file.id,
-      "--file",
-      selectionPath,
-    );
+    await writeFile(selectionPath, JSON.stringify(preview));
+    const executed = await cli("changes", "apply", "--file", selectionPath);
     assert.equal(executed.patch.items[0].title, "Title confirmed in browser");
     assert.deepEqual(
-      await cli("changes", "apply", file.id, "--file", selectionPath),
+      await cli("changes", "apply", "--file", selectionPath),
       executed,
     );
     await cli("undo", executed.undoId);
-    assert.equal((await cli("changes", "show", file.id)).state, "undone");
+    assert.equal(
+      (await cli("changes", "show", preview.identity.commandId)).state,
+      "undone",
+    );
+
+    const captureReview = async () => {
+      const view = await cli("changes", "list");
+      await writeFile(
+        join(storage.directory, "observed.json"),
+        JSON.stringify(view),
+      );
+      return view;
+    };
+    const writeIntent = (actions: object[]) =>
+      writeFile(
+        join(storage.directory, "ideas.json"),
+        JSON.stringify({ actions }),
+      );
+    await writeIntent([
+      { kind: "create", title: "Shared project" },
+      { kind: "recordCreate", body: "Independent note" },
+    ]);
+    const batch = await cli("changes", "load", "ideas.json");
+    const [project, note] = batch.file.groups[0].actions;
+    await captureReview();
+    await writeFile(
+      join(storage.directory, "edit.json"),
+      JSON.stringify({ fields: { dueDate: "2027-03-21" } }),
+    );
+    await cli(
+      "changes",
+      "edit",
+      project.id,
+      "--file",
+      "edit.json",
+      "--context",
+      "observed.json",
+    );
+    assert.equal(
+      (await cli("item", project.id, "--scope", "pending")).rows[0].effective
+        .dueDate,
+      "2027-03-21",
+    );
+    assert.equal(
+      (await cli("record", "show", note.id, "--scope", "pending")).rows[0]
+        .confirmed,
+      null,
+    );
+    assert.equal(
+      (await cli("search", "Shared project", "--scope", "pending")).rows[0].id,
+      project.id,
+    );
+    await captureReview();
+    await cli("changes", "withdraw", note.id, "--context", "observed.json");
+    await captureReview();
+    await writeIntent([{ kind: "create", title: "Revised project" }]);
+    const replacement = await cli(
+      "changes",
+      "load",
+      "ideas.json",
+      "--replace",
+      batch.file.id,
+      "--context",
+      "observed.json",
+    );
+    assert.equal(
+      (await cli("changes", "show", batch.file.id)).state,
+      "discarded",
+    );
+    await captureReview();
+    await cli(
+      "changes",
+      "discard",
+      replacement.file.id,
+      "--context",
+      "observed.json",
+    );
+    assert.equal((await captureReview()).count, 0);
 
     await host.stop();
     host = await serve({ ...config, allowedIps: ["100.64.0.2"] }, options);

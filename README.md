@@ -43,6 +43,6 @@ planner doctor
 
 更新时使用同一发布版本的服务端和 CLI。 [升级步骤](docs/OPERATIONS.md#发布与回滚)
 
-预发行版使用对应 Release 的固定 tag 下载地址。Agent 可以用事项名称或路径描述建议，直接用 `planner changes load` 送审，再交给你在网页编辑、预览和应用。 [Agent 接入指南](docs/AGENT_GUIDE.md)
+预发行版使用对应 Release 的固定 tag 下载地址。多台设备上的 Agent 可以向同一待审阅区追加建议，引用待审事项或记录。规划页「待审阅」显示待审对象数，可跨批次选择、编辑和预览。应用所选组后，其余建议留待下次审阅。 [Agent 接入指南](docs/AGENT_GUIDE.md)
 
 [产品规格](design/PRODUCT_SPEC.md) · [参与开发](CONTRIBUTING.md) · [安全](SECURITY.md) · [MIT](LICENSE)

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileCheck } from "lucide-react";
 import {
   attentions,
-  itemPath,
   labels,
   periods,
   type CommandError,
@@ -31,6 +30,7 @@ type Staged = Omit<ChangeSet, "before"> & {
     id: string;
     title: string;
     reason: string;
+    refs: ChangeSet["file"]["refs"];
     required: string[];
     dependsOn: string[];
     risky: boolean;
@@ -109,15 +109,16 @@ function pollVisible(interval = 4500) {
 export function StagedChangeLink({ open }: { open: (id: string) => void }) {
   const tick = pollVisible();
   const state = useWorkspace();
-  const data = useResource<{ id: string; title: string } | null>(
-    root + "/current",
-    tick + state.revision,
-  ).data;
-  return data ? (
-    <button type="button" className="inbox-entry" onClick={() => open(data.id)}>
+  const data = useResource<{ count: number }>(root, tick + state.revision).data;
+  return data?.count ? (
+    <button
+      type="button"
+      className="inbox-entry"
+      onClick={() => open("pending")}
+    >
       <FileCheck aria-hidden />
-      <span>审阅变更文件</span>
-      <strong>{data.title}</strong>
+      <span>待审阅</span>
+      <strong>{data.count}</strong>
     </button>
   ) : null;
 }
@@ -536,7 +537,6 @@ function ReviewChanges({
 }) {
   const state = useWorkspace();
   const id = data.file.id;
-  const path = root + "/" + id;
   const [feedback, setFeedback] = useState<
     CommandResult & { appliedGroups: number }
   >();
@@ -600,10 +600,9 @@ function ReviewChanges({
       ),
   );
 
-  const availableItems = useMemo(() => {
+  const proposedItems = useMemo(() => {
     const result = new Map<string, ItemChoice>(state.items);
     for (const group of data.file.groups) {
-      if (!desired.has(group.id)) continue;
       group.actions.forEach((action, index) => {
         if (action.kind !== "create") return;
         const values = draft.edits.filter(
@@ -619,7 +618,18 @@ function ReviewChanges({
       });
     }
     return result;
-  }, [state.items, data.file.groups, draft.edits, desired]);
+  }, [state.items, data.file.groups, draft.edits]);
+  const availableItems = useMemo(() => {
+    const choices = new Map(state.items as ReadonlyMap<string, ItemChoice>);
+    for (const group of data.file.groups) {
+      if (desired.has(group.id))
+        for (const action of group.actions) {
+          if (action.kind === "create")
+            choices.set(action.id, proposedItems.get(action.id)!);
+        }
+    }
+    return choices;
+  }, [state.items, data.file.groups, desired, proposedItems]);
   function choose(id: string, accept: boolean) {
     const next = accept
       ? [...new Set([...draft.selected, id])]
@@ -651,6 +661,8 @@ function ReviewChanges({
       edits.push({
         groupId,
         action,
+        contentId: data.groups.find((g) => g.id === groupId)?.members[action]
+          .id,
         key,
         value,
         keep,
@@ -659,9 +671,14 @@ function ReviewChanges({
     persisted({ ...draft, edits });
   }
   async function apply() {
-    const result = await sync.apply();
+    const result = await sync.apply([...desired]);
     if (result?.applied) {
       setFeedback({ ...result.applied, appliedGroups: result.appliedGroups! });
+      if (result.applied.undoId) {
+        const url = new URL(location.href);
+        url.searchParams.set("changes", result.applied.undoId);
+        history.replaceState(null, "", url);
+      }
       refresh();
     }
   }
@@ -673,8 +690,19 @@ function ReviewChanges({
         (action.kind === "recordLink" && action.itemId) ||
         (action.kind === "recordCreate" && action.links[0]?.itemId) ||
         action.id;
-      const item = state.items.get(target);
-      if (item) return itemPath(item, state.items)[0]?.id ?? item.id;
+      let item = proposedItems.get(target);
+      if (item) {
+        const seen = new Set<string>();
+        while (
+          item.parentId &&
+          proposedItems.has(item.parentId) &&
+          !seen.has(item.id)
+        ) {
+          seen.add(item.id);
+          item = proposedItems.get(item.parentId)!;
+        }
+        return item.id;
+      }
     }
     return "";
   });
@@ -720,6 +748,32 @@ function ReviewChanges({
       />
     );
   }
+  function sourceLink(ref: ChangeSet["file"]["refs"][number], index: number) {
+    const pending =
+      ref.revision === 0 &&
+      data.groups.find((g) => g.members.some((m) => m.id === ref.id));
+    const title = pending
+      ? "待审 · " + pending.title
+      : ref.type === "item"
+        ? (state.items.get(ref.id)?.title ?? "原事项")
+        : "原记录";
+    function show() {
+      if (pending) {
+        setFilter("all");
+        requestAnimationFrame(() =>
+          document
+            .getElementById("review-" + pending.id)
+            ?.scrollIntoView({ block: "center" }),
+        );
+      } else if (ref.type === "item") openItem(ref.id);
+      else openRecord(ref.id);
+    }
+    return (
+      <button key={index} className="text-button" onClick={show}>
+        {title}
+      </button>
+    );
+  }
   const filterMatch = (group: Staged["groups"][number]) =>
     filter === "all" ||
     (filter === "selected" && desired.has(group.id)) ||
@@ -735,13 +789,10 @@ function ReviewChanges({
             ? "已应用所选变更"
             : data.state === "undone"
               ? "这批变更已撤销"
-              : "已放弃这份文件"}
+              : "已放弃变更"}
         </p>
         {executedCount !== undefined && data.state !== "undone" && (
-          <p className="muted">
-            应用 {executedCount} 组 · 跳过 {data.groups.length - executedCount}{" "}
-            组
-          </p>
+          <p className="muted">应用 {executedCount} 组</p>
         )}
         {undoId && (
           <button
@@ -765,45 +816,9 @@ function ReviewChanges({
   return (
     <>
       <div className="modal-body change-review" inert={applying || uncertain}>
-        <header className="change-intro">
-          <h3>{data.file.title}</h3>
-          <p className="muted">
-            {data.name} ·{" "}
-            {new Intl.DateTimeFormat("zh-CN", {
-              dateStyle: "short",
-              timeStyle: "short",
-              timeZone: state.settings.timezone ?? "UTC",
-            }).format(new Date(data.loadedAt))}{" "}
-            · 基线 {data.file.baseRevision}
-          </p>
-          {data.file.reason && (
-            <details>
-              <summary>查看说明</summary>
-              <p>{data.file.reason}</p>
-            </details>
-          )}
-          {!!data.file.refs.length && (
-            <details>
-              <summary>查看来源</summary>
-              {data.file.refs.map((ref) => (
-                <button
-                  key={ref.type + ref.id}
-                  className="text-button"
-                  onClick={() =>
-                    ref.type === "item" ? openItem(ref.id) : openRecord(ref.id)
-                  }
-                >
-                  {ref.type === "item"
-                    ? (state.items.get(ref.id)?.title ?? "原事项")
-                    : "原记录"}
-                </button>
-              ))}
-            </details>
-          )}
-        </header>
         {stale && (
           <p className="field-error" role="alert">
-            工作区已经恢复。请重新生成变更文件。
+            工作区已经恢复。请重新打开待审阅区。
           </p>
         )}
         {conflict && (
@@ -862,7 +877,7 @@ function ReviewChanges({
             groups.some(filterMatch) && (
               <section key={mainline} className="change-section">
                 <div className="field-heading">
-                  <h3>{state.items.get(mainline)?.title ?? "独立变更"}</h3>
+                  <h3>{proposedItems.get(mainline)?.title ?? "独立变更"}</h3>
                   <button
                     className="text-button"
                     onClick={() =>
@@ -883,6 +898,7 @@ function ReviewChanges({
                 {groups.filter(filterMatch).map((group) => (
                   <article
                     key={group.id}
+                    id={"review-" + group.id}
                     className={
                       "change-group" + (desired.has(group.id) ? "" : " ignored")
                     }
@@ -913,6 +929,12 @@ function ReviewChanges({
                       <details>
                         <summary>理由</summary>
                         <p>{group.reason}</p>
+                      </details>
+                    )}
+                    {!!group.refs.length && (
+                      <details>
+                        <summary>查看来源</summary>
+                        {group.refs.map(sourceLink)}
                       </details>
                     )}
                     {!!requires(group).length && (
@@ -1050,8 +1072,8 @@ function ReviewChanges({
       </div>
       <footer className="modal-actions change-footer">
         <span role="status">
-          应用 {applicationCount} 组 · 忽略{" "}
-          {data.groups.length - applicationCount} 组 · 编辑 {changed.size} 组
+          应用 {applicationCount} 组 · 未选{" "}
+          {data.groups.length - desired.size} 组 · 编辑 {changed.size} 组
           {uncertain && !applying
             ? " · 等待核对提交结果"
             : dirty || checking
@@ -1060,10 +1082,17 @@ function ReviewChanges({
         </span>
         <button
           className="button quiet"
-          disabled={applying || uncertain || checking || conflict}
+          disabled={
+            !draft.selected.length ||
+            applying ||
+            uncertain ||
+            checking ||
+            dirty ||
+            conflict
+          }
           onClick={() => setDiscard(true)}
         >
-          放弃文件
+          放弃所选
         </button>
         <button
           className="button primary"
@@ -1071,7 +1100,7 @@ function ReviewChanges({
             !aware ||
             state.status !== "ready" ||
             applying ||
-            conflict ||
+            (conflict && !uncertain) ||
             (!uncertain && (!desired.size || !!problem))
           }
           onClick={() => void apply()}
@@ -1085,13 +1114,25 @@ function ReviewChanges({
       </footer>
       {discard && (
         <Confirm
-          title="放弃这份变更文件"
-          text={<p>本轮审阅将关闭。</p>}
-          action="放弃文件"
+          title="放弃所选变更"
+          text={
+            <p>
+              将撤回明确勾选的 {draft.selected.length}{" "}
+              组变更。其他变更继续待审。
+            </p>
+          }
+          action="放弃所选"
           close={() => setDiscard(false)}
           confirm={async () => {
             try {
-              await post(path + "/discard", { draftRevision: base.revision });
+              await post(root + "/groups/discard", {
+                epoch: data.workspace.epoch,
+                revision: base.revision,
+                groups: draft.selected,
+                edits: draft.edits.filter((e) =>
+                  draft.selected.includes(e.groupId),
+                ),
+              });
               close();
             } catch (error) {
               setDiscardError((error as Error).message);
@@ -1118,11 +1159,13 @@ export function ChangeReview({
   const tick = pollVisible();
   const state = useWorkspace();
   const resource = useResource<Staged>(
-    root + "/" + encodeURIComponent(id),
+    id === "pending"
+      ? root + "/pending"
+      : root + "/reviews/" + encodeURIComponent(id),
     tick + state.revision,
   );
   return (
-    <Modal title="审阅变更文件" close={close}>
+    <Modal title="审阅变更" close={close}>
       {resource.data ? (
         <ReviewChanges
           key={id}
@@ -1136,10 +1179,10 @@ export function ChangeReview({
         <div className="modal-body">
           {resource.error ? (
             <button className="button quiet" onClick={resource.retry}>
-              无法打开变更文件，重试
+              无法打开待审内容，重试
             </button>
           ) : (
-            <p role="status">正在读取变更文件…</p>
+            <p role="status">正在读取待审内容…</p>
           )}
         </div>
       )}

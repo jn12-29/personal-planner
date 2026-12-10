@@ -1,12 +1,13 @@
+import {
+  openBatches,
+  overlay,
+  overlayRevision,
+} from "../server/change-overlay.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { loadChangeIntent } from "../server/change-intents.ts";
-import {
-  activeChangeSet,
-  reviewChanges,
-  saveChangeDraft,
-} from "../server/change-sets.ts";
+import { reviewChanges, saveChangeDraft } from "../server/change-sets.ts";
 import { getItem, head } from "../server/db.ts";
 import { PlannerError } from "../server/errors.ts";
 import { getRecord } from "../server/records.ts";
@@ -71,7 +72,7 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
   assert.deepEqual(file.refs, [
     { type: "record", id: source, revision: context.revision },
   ]);
-  assert.deepEqual(activeChangeSet(db), staged);
+  assert.deepEqual(openBatches(db)[0], staged);
   assert.deepEqual(head(db), context);
   assert.equal(getItem(db, reading.id), null);
   assert.deepEqual(loadChangeIntent(db, request), staged);
@@ -83,14 +84,13 @@ test("Short intents compile names, dates, sources and cross-group aliases into r
   );
   const result = reviewChanges(
     db,
-    file.id,
     {
       clientId: randomUUID(),
       commandId: randomUUID(),
       epoch: context.epoch,
       baseRevision: context.revision,
-      draftRevision: staged.draft.revision,
-      selected: [notes.id],
+      draftRevision: overlayRevision(db),
+      selected: [work.id, notes.id],
     },
     true,
   );
@@ -144,21 +144,21 @@ test("Short intents identify ambiguous targets and reject stale or missing conte
         ...submit,
         id: randomUUID(),
         context,
-        replace: true,
+        replace: { id: staged.file.id, epoch: context.epoch, revision: 0 },
       }),
     (error) =>
       error instanceof PlannerError &&
       error.details.code === "REVISION_CHANGED",
   );
-  assert.deepEqual(activeChangeSet(db), staged);
+  assert.deepEqual(openBatches(db)[0], staged);
   const fresh = loadChangeIntent(db, {
     id: randomUUID(),
     name: "fresh.json",
-    replace: true,
+    replace: { id: staged.file.id, epoch: context.epoch, revision: 0 },
     intent: { actions: [{ kind: "create", title: "纯新增不需要快照" }] },
   });
   assert.equal(fresh.file.baseRevision, head(db).revision);
-  assert.deepEqual(activeChangeSet(db), fresh);
+  assert.deepEqual(openBatches(db)[0], fresh);
   db.close();
 });
 
@@ -211,8 +211,8 @@ test("Intent dependencies run in order and sequential field edits preserve confl
   const staged = loadChangeIntent(db, { ...request, intent: { groups } });
   const [setup, finish] = staged.file.groups;
   assert.deepEqual(finish.dependsOn, [setup.id]);
-  const draft = saveChangeDraft(db, staged.file.id, {
-    revision: staged.draft.revision,
+  const draft = saveChangeDraft(db, {
+    revision: overlayRevision(db),
     selected: [finish.id],
     edits: [
       {
@@ -231,7 +231,7 @@ test("Intent dependencies run in order and sequential field edits preserve confl
     draftRevision: draft.revision,
     selected: [finish.id],
   };
-  const preview = reviewChanges(db, staged.file.id, identity, false);
+  const preview = reviewChanges(db, identity, false);
   assert.ok("required" in preview);
   assert.deepEqual(preview.required, [setup.id]);
   assert.equal(preview.patch.items[0].title, "定稿");
@@ -244,19 +244,18 @@ test("Intent dependencies run in order and sequential field edits preserve confl
     base: { title: "主题" },
   });
   assert.throws(
-    () => reviewChanges(db, staged.file.id, identity, true),
+    () => reviewChanges(db, preview.identity, true),
     (error) =>
       error instanceof PlannerError && error.details.code === "FIELD_CONFLICT",
   );
-  const confirmed = saveChangeDraft(db, staged.file.id, {
+  const confirmed = saveChangeDraft(db, {
     ...draft,
     edits: [{ ...draft.edits[0], confirmedBase: "其他设备" }],
   });
   const applied = reviewChanges(
     db,
-    staged.file.id,
     {
-      ...identity,
+      ...preview.identity,
       draftRevision: confirmed.revision,
       baseRevision: head(db).revision,
     },
@@ -309,8 +308,8 @@ test("Large keyed intents can be edited, applied, retried and undone", () => {
   };
   const staged = loadChangeIntent(db, request);
   assert.equal(staged.file.groups.length, groups.length);
-  const draft = saveChangeDraft(db, staged.file.id, {
-    ...staged.draft,
+  const draft = saveChangeDraft(db, {
+    ...overlay(db).draft,
     edits: [
       {
         groupId: staged.file.groups[0].id,
@@ -323,7 +322,6 @@ test("Large keyed intents can be edited, applied, retried and undone", () => {
   const context = head(db);
   const result = reviewChanges(
     db,
-    staged.file.id,
     {
       clientId: randomUUID(),
       commandId: randomUUID(),
@@ -352,7 +350,7 @@ test("Large keyed intents can be edited, applied, retried and undone", () => {
   });
   assert.equal(applied.file.id, staged.file.id);
   assert.equal(applied.state, "applied");
-  assert.equal(activeChangeSet(db), null);
+  assert.equal(openBatches(db).length, 0);
   assert.throws(
     () =>
       loadChangeIntent(db, {

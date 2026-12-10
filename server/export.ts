@@ -18,6 +18,7 @@ import {
   head,
   items,
   migrate,
+  readSnapshot,
   schemaVersion,
   settings,
   transaction,
@@ -25,7 +26,12 @@ import {
 import { Mutation } from "./mutation.ts";
 import { allRecords } from "./records.ts";
 import { recordSchema } from "../shared/records.ts";
-import { allChangeSets, writeChangeSet } from "./change-sets.ts";
+import {
+  allChangeSets,
+  openBatches,
+  pendingGroups,
+  writeChangeSet,
+} from "./change-overlay.ts";
 import { changeSetSchema } from "../shared/change-sets.ts";
 import type { AgentDocumentName } from "../shared/agent-documents.ts";
 import {
@@ -38,7 +44,7 @@ export const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
 export function exportJson(db: DatabaseSync) {
-  const data = {
+  const data = readSnapshot(db, () => ({
     revision: head(db).revision,
     settings: settings(db),
     items: items(db, "1 ORDER BY id"),
@@ -49,7 +55,8 @@ export function exportJson(db: DatabaseSync) {
     records: allRecords(db),
     changeSets: allChangeSets(db),
     agentDocuments: exportedAgentDocuments(db),
-  };
+    operations: db.prepare("SELECT * FROM operations ORDER BY revision").all(),
+  }));
   return (
     JSON.stringify(
       {
@@ -67,6 +74,9 @@ export function exportJson(db: DatabaseSync) {
 }
 
 export function exportMarkdown(db: DatabaseSync) {
+  return readSnapshot(db, () => renderMarkdown(db));
+}
+function renderMarkdown(db: DatabaseSync) {
   const visible = items(db, "deleted_at IS NULL ORDER BY sibling_rank, id");
   const groups = new Map<string | null, Item[]>();
   for (const item of visible) {
@@ -166,7 +176,13 @@ export function exportMarkdown(db: DatabaseSync) {
           "\n\n",
       )
       .join("") +
-    "\n## 变更文件\n\n" +
+    "\n## 待审阅建议\n\n" +
+    openBatches(db)
+      .flatMap((batch) =>
+        pendingGroups(batch).map((g) => "- " + escape(g.title) + " · 尚未应用"),
+      )
+      .join("\n") +
+    "\n\n## 批次与审批历史\n\n" +
     allChangeSets(db)
       .map(
         (set) =>
@@ -244,6 +260,19 @@ const dataSchema = z.strictObject({
   items: z.array(itemSchema),
   series: z.array(seriesSchema),
   records: z.array(recordSchema),
+  operations: z.array(
+    z.strictObject({
+      id,
+      client_id: id,
+      kind: z.string(),
+      request_hash: z.string(),
+      revision: z.number().int().nonnegative(),
+      created_at: timestamp,
+      result: z.string().nullable(),
+      changes: z.string().nullable(),
+      undoable: z.union([z.literal(0), z.literal(1)]),
+    }),
+  ),
   changeSets: z.array(changeSetSchema),
   agentDocuments: agentDocumentsSchema,
 });
@@ -252,7 +281,13 @@ export function importJson(db: DatabaseSync, input: string) {
   const envelope = headerSchema.parse(JSON.parse(input));
   if (digest(JSON.stringify(envelope.data)) !== envelope.checksum)
     throw new Error("Export checksum does not match.");
-  const content = dataSchema.parse(envelope.data);
+  const content = (
+    envelope.schemaVersion < 6
+      ? dataSchema.extend({
+          operations: dataSchema.shape.operations.default([]),
+        })
+      : dataSchema
+  ).parse(envelope.data);
   if (
     new Set(content.items.map((item) => item.id)).size !==
       content.items.length ||
@@ -261,8 +296,7 @@ export function importJson(db: DatabaseSync, input: string) {
     new Set(content.records.map((record) => record.id)).size !==
       content.records.length ||
     new Set(content.changeSets.map((set) => set.file.id)).size !==
-      content.changeSets.length ||
-    content.changeSets.filter((set) => set.state === "open").length > 1
+      content.changeSets.length
   ) {
     throw new Error("Export contains duplicate IDs.");
   }
@@ -274,7 +308,25 @@ export function importJson(db: DatabaseSync, input: string) {
     for (const item of content.items) mutation.put(item, false, true);
     for (const record of content.records)
       mutation.putRecord(record.id, record, false);
-    for (const set of content.changeSets) writeChangeSet(db, set);
+    const insert = db.prepare(
+      "INSERT INTO operations(id,client_id,kind,request_hash,revision,created_at,result,changes,undoable) VALUES (?,?,?,?,?,?,?,?,?)",
+    );
+    for (const op of content.operations)
+      insert.run(
+        op.id,
+        op.client_id,
+        op.kind,
+        op.request_hash,
+        op.revision,
+        op.created_at,
+        op.result,
+        op.changes,
+        op.undoable,
+      );
+    for (const set of content.changeSets) {
+      if (set.state === "open") set.file.epoch = head(db).epoch;
+      writeChangeSet(db, set);
+    }
     for (const [name, body] of Object.entries(content.agentDocuments))
       putAgentDocument(db, name as AgentDocumentName, body);
     const revision = content.items.reduce(

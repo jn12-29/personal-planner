@@ -7,11 +7,14 @@ import {
 } from "../shared/change-intents.ts";
 import { changeFileSchema } from "../shared/change-sets.ts";
 import { recordHeading } from "../shared/model.ts";
+import { changeGroupOrder, compile, loadChangeSet } from "./change-sets.ts";
 import {
-  changeGroupOrder,
   findChangeSet,
-  loadChangeSet,
-} from "./change-sets.ts";
+  openBatches,
+  pendingGroups,
+  checkRevision,
+  overlayRevision,
+} from "./change-overlay.ts";
 import { getItem, head } from "./db.ts";
 import { conflict, PlannerError, reject } from "./errors.ts";
 import { deterministicId } from "./identity.ts";
@@ -61,7 +64,11 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     ? deterministicId(JSON.stringify(["change-intent", now.epoch, intent.key]))
     : parsed.data.id;
   const loadHash = createHash("sha256")
-    .update(JSON.stringify(intent.key ? intent : parsed.data))
+    .update(
+      JSON.stringify(
+        intent.key ? (replace ? [intent, replace] : intent) : parsed.data,
+      ),
+    )
     .digest("hex");
   const existing = findChangeSet(db, id);
   if (existing) {
@@ -75,6 +82,35 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     });
 
   const aliases = new Map<string, Target & { type: TargetType }>();
+  const pending = new Map<string, Target & { type: TargetType }>();
+  for (const batch of openBatches(db)) {
+    for (const group of pendingGroups(batch)) {
+      for (const [index, original] of group.actions.entries()) {
+        if (!["create", "copy", "recordCreate"].includes(original.kind))
+          continue;
+        const id = original.kind === "copy" ? original.newId : original.id;
+        pending.set(id, {
+          id,
+          group: group.id,
+          type: original.kind === "recordCreate" ? "record" : "item",
+          get fields() {
+            const a = compile(db, group, batch.draft.edits).find(
+              (op) => op.index === index,
+            )!.action;
+            return a.kind === "copy"
+              ? (getItem(db, a.id) ?? pending.get(a.id)?.fields)
+              : {
+                  plannedDate: null,
+                  dueDate: null,
+                  followupDate: null,
+                  remindOnHome: false,
+                  ...a,
+                };
+          },
+        });
+      }
+    }
+  }
   let trail: ReturnType<typeof paths> | undefined;
 
   function read(type: TargetType, id: string) {
@@ -87,11 +123,10 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     type: TargetType,
     reference: IntentReference,
     restore = false,
-    source = false,
   ): Target {
     if (typeof reference === "string" && reference.startsWith("$")) {
       const created = aliases.get(reference.slice(1));
-      if (source || !created || created.type !== type)
+      if (!created || created.type !== type)
         reject("INVALID_ALIAS", "找不到可用的变更别名 " + reference + "。");
       return created;
     }
@@ -101,6 +136,16 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
         "引用已有对象需要提供读取工作区时保存的 --context。",
       );
     if (typeof reference !== "string") {
+      const proposed = pending.get(reference.id);
+      if (proposed?.type === type) {
+        if (context.reviewRevision === undefined)
+          reject(
+            "CONTEXT_REQUIRED",
+            "引用待审内容需要待审修订，请重新读取工作区。",
+          );
+        checkRevision(overlayRevision(db), context.reviewRevision);
+        return proposed;
+      }
       read(type, reference.id);
       return { id: reference.id };
     }
@@ -127,15 +172,27 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     rejectAmbiguousReference(reference, candidates);
   }
 
-  function sources(list: NamedSource[]) {
+  function sources(
+    list: NamedSource[],
+    dependencies: Set<string>,
+    group?: string,
+  ) {
     return list.map((source) => {
       const type = "item" in source ? "item" : "record";
       const reference = "item" in source ? source.item : source.record;
-      const { id } = resolve(type, reference, false, true);
-      return { type, id, revision: read(type, id).revision };
+      const target = resolve(type, reference);
+      if (target.group && target.group !== group)
+        dependencies.add(target.group);
+      return {
+        type,
+        id: target.id,
+        revision: target.group ? 0 : read(type, target.id).revision,
+      };
     });
   }
 
+  const sourceGroups = new Set<string>();
+  const fileRefs = sources(intent.refs, sourceGroups);
   const title = intent.title ?? "工作区变更";
   const declaredGroups =
     "groups" in intent
@@ -160,22 +217,46 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     }
     return { ...group, id };
   });
-  const linkedGroups = indexedGroups.map((group) => ({
-    ...group,
-    dependsOn: group.dependsOn.map((name) => {
+  const producers = new Map<string, string>();
+  for (const group of indexedGroups)
+    for (const action of group.actions) {
+      if ("as" in action && action.as) producers.set(action.as, group.id);
+    }
+  const linkedGroups = indexedGroups.map((group) => {
+    const explicit = group.dependsOn.map((name) => {
       const id = names.get(name);
       if (!id)
         reject("CHANGE_DEPENDENCY", "找不到依赖的变更组：" + name, {
           groupTitle: group.title,
         });
       return id;
-    }),
-  }));
+    });
+    const inferred = new Set(explicit);
+    function dependency(ref: IntentReference | null | undefined) {
+      if (typeof ref !== "string" || !ref.startsWith("$")) return;
+      const owner = producers.get(ref.slice(1));
+      if (owner && owner !== group.id) inferred.add(owner);
+    }
+    const evidence = (ref: NamedSource) =>
+      dependency("item" in ref ? ref.item : ref.record);
+    group.refs.forEach(evidence);
+    for (const action of group.actions) {
+      if ("item" in action) dependency(action.item);
+      if ("record" in action) dependency(action.record);
+      if ("parent" in action) dependency(action.parent);
+      if ("before" in action) dependency(action.before);
+      if (action.kind === "recordCreate") {
+        action.links.forEach((link) => dependency(link.item));
+        action.refs.forEach(evidence);
+      }
+    }
+    return { ...group, explicit, dependsOn: [...inferred] };
+  });
   const groups = changeGroupOrder({ groups: linkedGroups })(
     linkedGroups.map(({ id }) => id),
   ).map((group) => {
     const id = group.id;
-    const dependsOn = new Set(group.dependsOn);
+    const dependsOn = new Set([...group.dependsOn, ...sourceGroups]);
     function target(
       type: TargetType,
       reference: IntentReference,
@@ -252,7 +333,7 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
                 itemId: target("item", item).id,
                 role,
               })),
-              refs: sources(refs),
+              refs: sources(refs, dependsOn, id),
             },
           ];
         }
@@ -317,13 +398,15 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
         throw error;
       }
     });
+    const refs = sources(group.refs, dependsOn, id);
     return {
       id,
       title: group.title,
       actions,
       dependsOn: [...dependsOn],
+      explicitDependencies: group.explicit,
       reason: group.reason,
-      refs: sources(group.refs),
+      refs,
     };
   });
   const file = changeFileSchema.safeParse({
@@ -334,7 +417,7 @@ export function loadChangeIntent(db: DatabaseSync, input: unknown) {
     baseRevision: now.revision,
     title,
     reason: intent.reason,
-    refs: sources(intent.refs),
+    refs: fileRefs,
     groups,
   });
   if (!file.success)

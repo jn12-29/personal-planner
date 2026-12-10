@@ -70,7 +70,7 @@ takes precedence at its bound origin and is never saved. If the job needs to
 persist only its address, `planner config set server URL` verifies the connection
 before saving. A server without authentication needs only its address.
 
-Use `planner changes load intent.json` to send a short JSON intent for review.
-See `planner changes --help` for examples and `planner describe --json` for schemas.
+Use `planner search TEXT --scope pending` to check existing proposals. Use `planner changes load intent.json` to append a batch for review. Pending items and records keep their IDs across devices and after approval. Use `changes edit` or `changes withdraw` for a single proposal, and `changes list` or `changes show` to inspect the shared review.
+Use `changes preview --select GROUP_ID` to inspect the combined changes and any additional prerequisite groups in `required`. Once the full selection is authorized, pass the saved preview to `changes apply --file preview.json`. Other groups stay pending. See `planner changes --help` for syntax and `planner describe --json` for schemas.
 
 MIT licensed. See [LICENSE](LICENSE).

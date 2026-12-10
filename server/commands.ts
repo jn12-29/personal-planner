@@ -37,7 +37,7 @@ type BatchAction = z.output<
 type ResolveBatchAction = (
   mutation: Mutation,
   action: BatchAction,
-) => BatchAction;
+) => BatchAction | null;
 
 function undo(
   m: Mutation,
@@ -260,7 +260,8 @@ function apply(
     payload.actions.forEach((original, actionIndex) => {
       const before = m.changesMade;
       try {
-        const action = resolveAction?.(m, original) ?? original;
+        const action = resolveAction ? resolveAction(m, original) : original;
+        if (!action) return;
         if (action.kind.startsWith("record"))
           applyRecord(m, action as RecordCommand, "agent");
         else applyItem(m, action as SingleCommand);

@@ -34,6 +34,7 @@ import { plannerReads } from "./planner-reads.ts";
 import { paths, resolveNamedItem } from "./queries.ts";
 import { recordPage } from "./records.ts";
 import { overviewMarkdown } from "./workspace-context.ts";
+import { overlayRevision } from "./change-overlay.ts";
 import { changeRoutes, changeSchemas } from "./change-routes.ts";
 
 const writes = ["preview", "apply", "undo"] as const;
@@ -66,16 +67,17 @@ export function agentRoutes(db: DatabaseSync, mode: Bootstrap["mode"]) {
       guide: "docs/AGENT_GUIDE.md",
       reads: [
         "/workspace?scope=active|inbox&limit=50&offset=0",
-        "/items/:id",
+        "/items/:id?scope=pending",
         "/items/resolve?name=TITLE_OR_PATH",
         "/records?scope=active|inbox|home|trash&q=&item=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=30&offset=0",
-        "/records/:id",
-        "/search?q=&type=item|record|all&scope=active|history|trash&offset=0",
+        "/records/:id?scope=pending",
+        "/search?q=&type=item|record|all&scope=active|history|trash|pending&offset=0",
         "/review?days=7|30&from=YYYY-MM-DD&to=YYYY-MM-DD&item=UUID&full=true",
         "/context/:id?limit=25&offset=0&depth=4",
         "/overview.md?days=7|30&item=UUID",
         "/documents/:name",
-        "/changes/current",
+        "/changes",
+        "/changes/pending",
         "/changes/:id",
       ].map((path) => prefix + path),
       writes: {
@@ -86,23 +88,30 @@ export function agentRoutes(db: DatabaseSync, mode: Bootstrap["mode"]) {
           path: prefix + "/changes/load",
           schema: "changeIntentLoad",
         },
-        changesDraft: {
-          path: prefix + "/changes/:id/draft",
-          schema: "changeDraft",
+        changesEdit: {
+          path: prefix + "/changes/content/:id/edit",
+          schema: "changeEdit",
         },
         changesPreview: {
-          path: prefix + "/changes/:id/preview",
+          path: prefix + "/changes/preview",
           schema: "changeSelection",
         },
         changesApply: {
-          path: prefix + "/changes/:id/apply",
+          path: prefix + "/changes/apply",
           schema: "changeSelection",
         },
         changesReview: {
-          path: prefix + "/changes/:id/review",
+          path: prefix + "/changes/review",
           schema: "changeReview",
         },
-        changesDiscard: { path: prefix + "/changes/:id/discard" },
+        changesWithdraw: {
+          path: prefix + "/changes/content/:id/withdraw",
+          schema: "changeWithdraw",
+        },
+        changesDiscard: {
+          path: prefix + "/changes/:id/discard",
+          schema: "changeDiscard",
+        },
         documentUpdate: {
           path: prefix + "/documents/:name",
           schema: "agentDocumentUpdate",
@@ -165,6 +174,7 @@ export function agentRoutes(db: DatabaseSync, mode: Bootstrap["mode"]) {
     );
     res.json({
       ...head(db),
+      reviewRevision: overlayRevision(db),
       mode,
       version: packageInfo.version,
       settings: settings(db),

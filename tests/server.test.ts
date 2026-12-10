@@ -1,3 +1,6 @@
+import { loadChangeIntent } from "../server/change-intents.ts";
+import { overlay } from "../server/change-overlay.ts";
+import { saveChangeDraft } from "../server/change-sets.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -41,6 +44,26 @@ test("D01 D02 D04 R02 — snapshots during WAL writes, failed copy, verified rep
       kind: "repeat",
       id,
       rule: { period: "week", interval: 1, endDate: null },
+    });
+    for (const title of ["Proposal A", "Proposal B"])
+      loadChangeIntent(db, {
+        id: randomUUID(),
+        name: "batch.json",
+        intent: { actions: [{ kind: "create", title }] },
+      });
+    const pending = overlay(db);
+    const edits = [
+      {
+        groupId: pending.file.groups[1].id,
+        action: 0,
+        key: "title",
+        value: "Reviewed B",
+      },
+    ];
+    saveChangeDraft(db, {
+      ...pending.draft,
+      selected: [pending.file.groups[0].id],
+      edits,
     });
     db.exec("BEGIN IMMEDIATE");
     db.prepare(
@@ -111,6 +134,8 @@ test("D01 D02 D04 R02 — snapshots during WAL writes, failed copy, verified rep
       ["已提交"],
     );
     assert.notEqual(head(db).epoch, initialEpoch);
+    assert.equal(overlay(db).file.groups.length, 2);
+    assert.deepEqual(overlay(db).draft.edits, edits);
     assert.throws(
       () =>
         scenario(db).send({ kind: "complete", id }, { epoch: initialEpoch }),
@@ -129,6 +154,8 @@ test("D01 D02 D04 R02 — snapshots during WAL writes, failed copy, verified rep
     await restoreDatabase(storage, exported);
     db = openDatabase(live, true);
     assert.equal(items(db).length, 2);
+    assert.deepEqual(overlay(db).draft.selected, [pending.file.groups[0].id]);
+    assert.deepEqual(overlay(db).draft.edits, edits);
     integrity(db);
     db.close();
   } finally {

@@ -57,6 +57,34 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 
 请先搜索已有对象，保留原始观察，依据实际内容决定是否需要事项、归属和日期。只有获得直接写入授权时才使用写命令。多项直接操作可以用 `planner preview --file batch.json` 检查后调用 `planner apply --file batch.json`，沿用同一命令 ID 重试。成功后回报实际改动和 `undoId`。详情见 `planner apply --help`。
 
+## 共享待审阅区
+
+先用 `planner overview` 阅读正式安排和独立的「待审阅建议」章节。用相同关键词分别搜索正式内容和建议。待审 Item 只代表拟议安排，待审 Record 的正文也需要确认后才能作为已记录的事实。
+
+```sh
+planner search '访谈' --json
+planner search '访谈' --scope pending --json
+planner item ITEM_UUID --scope pending --json
+planner record show RECORD_UUID --scope pending --json
+planner changes show --json
+planner changes list --json > observed.json
+```
+
+待审搜索结果每行对应一个操作。`id` 是内容 ID，`confirmed` 是正式对象（新增时为空），`proposed` 是建议，`edits` 和 `effective` 显示人工编辑和最终操作。查看某对象的所有待审操作时传其 ID。新建对象跨设备、跨批次和审批后均使用同一 ID。
+
+要补充子事项、关联记录或注明待审来源，可以直接在新意图的 `parent`、`item`、`record` 或 `refs` 中写 `{"id":"UUID"}`。附上读到该建议时的上下文。服务会解析创建依赖并在审批时绑定来源修订。修改已有建议时直接提交字段，无需取回和重写批次文件。
+
+```sh
+printf '%s\n' '{"fields":{"dueDate":"2027-02-01"}}' |
+  planner changes edit ITEM_UUID --context observed.json --file -
+planner changes withdraw CONTENT_UUID --context observed.json
+planner changes show BATCH_UUID --json
+planner changes load new.json --replace BATCH_UUID --context observed.json
+planner changes discard BATCH_UUID --context observed.json
+```
+
+这些写命令分别使用读取时的上下文。再次修改前重新读取。一个对象有多个待审操作时，在 edit 的 JSON 中提供 `group` 和从零开始的 `action`，withdraw 使用 `--group` 和 `--action`。服务拒绝冲掉人工编辑、移除仍被引用的前置内容或使用过期修订。批次替换一次生效。编辑或撤回后遇到网络中断，重新读取目标即可核对结果。
+
 ## 送审变更
 
 1. 如果会引用已有对象，先用 `planner workspace --limit 1 --json > snapshot.json` 保存读工作区时的修订。也可直接使用 `planner context UUID --json` 的输出。读相关内容后，把拟改动作写成 UTF-8 JSON。
@@ -73,7 +101,7 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 
    用唯一标题、完整路径或记录首行标题引用已有对象。重名时，按返回的候选细化路径或使用 `{"id":"UUID"}`。若工作区已更新，重新读取并核对意图。
 
-2. 获得授权后，直接送审。Planner 会解析意图、填好内部字段，再返回审阅链接。只创建新对象时可省略 `--context`。可以用 `planner changes load -` 从标准输入送审。一个工作区可以有一份待审阅文件。只有明确要换掉它时使用 `--replace`。
+2. 获得授权后，直接送审。Planner 会解析意图、填好内部字段，再返回审阅链接。只创建新对象时可省略 `--context`。可以用 `planner changes load -` 从标准输入送审。每次载入追加一个批次，其他设备可以继续补充。
 
    ```sh
    planner changes load intent.json --context snapshot.json
@@ -81,7 +109,7 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 
    如果连接中断，CLI 会给出重试文件。用 `planner changes load --file PATH` 重发同一次送审。定期任务可在意图顶层加 `"key": "weekly-review-2026-12-07"`。同一工作区中，重复送审相同意图会返回原审阅，即使原批次已应用。改动意图后使用新的 key。
 
-3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「审阅变更文件」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存，原始文件保留。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
+3. 打开返回的 `url` 指向的页面，或从网页「规划」进入「待审阅」。勾选要应用的变更组，点字段直接改值，也可保留当前值或恢复原建议。草稿自动保存。未选组在审批后继续留待审阅。涉及时程时可展开「时间线预览」，对比当前与拟应用安排。编辑后可直接点「应用所选变更」。产生冲突时面板会显示依据和当前值。
 4. 成功后可在结果页撤销整批，或进入「历史 → Agent 活动」查看实际应用范围并撤销。`planner undo UNDO_UUID` 提供相同操作。
 
 用 `groups` 代替顶层 `actions` 可拆成独立勾选的变更组。给前置组写 `"as": "prepare"`，后续组用 `"dependsOn": ["prepare"]` 声明依赖，Planner 会按依赖顺序执行。引用先创建的对象时用 `$别名`，Planner 会补齐组依赖。同一字段的连续修改按动作顺序执行。创建事项时可在同一动作设置计划日和截止日。送审使用服务通用的 2 MB JSON 请求体上限。
@@ -91,12 +119,13 @@ planner item add '核对原始读数' --parent PROJECT_UUID --attention next
 CLI 也可审阅并应用已获授权的明确选择，预览会包含网页草稿的最终编辑值。
 
 ```sh
-planner changes preview FILE_UUID --select GROUP_UUID --json > preview.json
-node -p 'JSON.stringify(require("./preview.json").identity)' > selection.json
-planner changes apply FILE_UUID --file selection.json --json
+planner changes preview --select GROUP_UUID --json > preview.json
+planner changes apply --file preview.json --json
 ```
 
-预览返回的身份携带文件选择、草稿修订、工作区修订与命令 ID。遇到草稿、来源或业务冲突，重新读取并核对后再执行。若连接中断，用同一 `FILE_UUID` 与 `selection.json` 重试。
+查看预览的 `changes` 和 `required`。例如，只指定待审子事项时，`required` 会列出创建父项目的前置组。两者均获授权后，再使用预览文件应用。`identity.selected` 包含两组，直接提交遗漏前置组的选择会被拒绝。若只批准父项目，单独预览并应用父项目即可，子事项继续待审。网页也会勾选并显示必要前置组，取消前置组会同时取消依赖它的组。
+
+预览身份同时携带草稿修订、工作区修订与命令 ID。遇到草稿、来源或业务冲突，重新读取并核对后再执行。若连接中断，用同一份 `preview.json` 重试。
 
 ## 周回顾
 

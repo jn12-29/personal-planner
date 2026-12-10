@@ -57,7 +57,7 @@ The environment profile takes precedence at its bound origin. Without a saved ad
   ],
   overview: [
     "planner overview [--item UUID] [--days 7|30] [--limit N] > overview.md",
-    "Read a Markdown overview with current plans, titles and project paths. Use search, item or record show for the original data.",
+    "Read confirmed plans and a separate section for pending suggestions. Use search, item or record show for details; add --scope pending to inspect proposals.",
   ],
   context: [
     "planner context <UUID> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--depth N] [--offset N] [--limit N] --json",
@@ -76,16 +76,16 @@ The environment profile takes precedence at its bound origin. Without a saved ad
     "List a page of records. Follow nextOffset until null.",
   ],
   "record show": [
-    "planner record show <UUID>",
-    "Read the full body, links and source references.",
+    "planner record show <UUID> [--scope pending] [--json]",
+    "Read the confirmed body, links and source references. With --scope pending, return proposed actions and human edits for this record ID, including records awaiting creation.",
   ],
   workspace: [
     "planner workspace [active|inbox] [--limit N] [--offset N] --json",
     "Read a page of items and the workspace epoch, revision and time zone. Default page size is 50, maximum 200. Follow nextOffset until it is null.",
   ],
   item: [
-    "planner item <UUID> --json",
-    "Read the full item, path and children.",
+    "planner item <UUID> [--scope pending] --json",
+    "Read the confirmed item, path and children. With --scope pending, return proposed actions and human edits for this item ID, including items awaiting creation.",
   ],
   "item add": [
     "planner item add <title> [--parent UUID] [--attention inbox|now|next|later|none]",
@@ -96,8 +96,8 @@ The environment profile takes precedence at its bound origin. Without a saved ad
     "Complete the identified item. Unfinished children can prevent completion.",
   ],
   search: [
-    "planner search <text> [--type all|item|record] [--scope active|history|trash] [--item UUID] [--from DATE] [--to DATE] [--offset N] --json",
-    "Search titles, paths, notes and record content. Use the returned UUID to distinguish items with the same title.",
+    "planner search <text> [--type all|item|record] [--scope active|history|trash|pending] [--item UUID] [--from DATE] [--to DATE] [--offset N] --json",
+    "Use --scope pending for proposals, with stable content IDs, confirmed values, suggested actions and human edits. Search titles, paths, notes and record content. Use the returned UUID to distinguish items with the same title.",
   ],
   review: [
     "planner review [7|30] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--item UUID] [--full | --limit N --offset N] --json",
@@ -122,8 +122,16 @@ For a weekly report, specify both dates with --full and start without --item to 
     "Undo an Agent batch by ID, subject to later edits. A file or stdin may supply an exact envelope for a safe retry.",
   ],
   changes: [
-    "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
-    "Load a short JSON intent directly into review. Load only with authorization, then open the returned URL. Use --replace only to replace the current review.",
+    `planner changes list
+planner changes show [BATCH_ID]
+planner changes load <intent.json|-> [--context observed.json]
+planner changes load <intent.json|-> --replace BATCH_ID --context observed.json
+planner changes discard BATCH_ID --context observed.json
+planner changes edit CONTENT_ID --context observed.json --file patch.json
+planner changes withdraw CONTENT_ID --context observed.json [--group GROUP_ID --action INDEX]
+planner changes preview --select GROUP_ID[,GROUP_ID...] | --all
+planner changes apply --file preview.json`,
+    "Use search TEXT --scope pending to find content IDs. Save changes list --json for the observed context. Run planner changes <command> --help for details.",
     `Example intent:
 {
   "actions": [
@@ -139,26 +147,38 @@ When referring to existing objects, save planner workspace --limit 1 --json (or 
 Use a unique exact item title or full path with " / ", an exact record heading, or { "id": "UUID" } to disambiguate. A creation can declare an "as" alias for later references. Use groups with "as" and "dependsOn" for explicit dependencies. An optional top-level "key" makes repeated loads of the same intent return the existing review.`,
   ],
   "changes load": [
-    "planner changes load <intent.json|-> [--context snapshot.json] [--replace]",
-    `Stage a short JSON intent. Use - to read JSON from stdin. For existing targets, use --context with the workspace snapshot you read. --replace discards an open review only after the new one validates. If the connection is interrupted, use --file with the saved retry request printed by the CLI.
+    "planner changes load <intent.json|-> [--context snapshot.json]\nplanner changes load <intent.json|-> --replace BATCH_ID --context observed.json\nplanner changes load --file retry.json",
+    `Stage a short JSON intent. Use - to read JSON from stdin. For existing targets, use --context with the workspace snapshot you read. For --replace BATCH_ID, pass --context with the saved changes list or batch detail. The replacement validates before removing the pending groups in that batch. If the connection is interrupted, use --file with the saved retry request printed by the CLI.
 
 Use item for item targets, record for record targets, parent for a destination and before for a sibling. Put only the fields to change in update/recordUpdate fields. For create, plannedDate and dueDate can be set on the same action. New objects can use "as" with letters, numbers, underscores or hyphens, and later actions can reference "$alias". Cross-group alias dependencies are inferred. A group can also add "dependsOn": ["groupAlias"], referring to another group's "as". Optional refs can name evidence as { "item": "path" } or { "record": "heading" }. See planner changes --help for an example and planner describe --json for the schema.`,
   ],
+  "changes list": [
+    "planner changes list --json",
+    "List pending batches, group IDs and their observed revisions. Save this response for --context.",
+  ],
+  "changes edit": [
+    "planner changes edit CONTENT_ID --context observed.json --file patch.json",
+    'Edit one pending action. The patch is {"fields":{"dueDate":"2027-02-01"}}. When ambiguous, include group (groupId) and action (actionIndex) from the pending search result. Use --file - for stdin. Human-edited fields require web review.',
+  ],
+  "changes withdraw": [
+    "planner changes withdraw CONTENT_ID --context observed.json [--group GROUP_ID --action INDEX]",
+    "Withdraw one pending action. An outstanding dependency or human edit is reported before any change.",
+  ],
   "changes show": [
     "planner changes show [ID] --json",
-    "Read the file, the current editable draft, final actions, required groups and revisions.",
+    "Read the shared review, or inspect one batch by ID. Pending groups, current selections, human edits and final actions are returned.",
   ],
   "changes preview": [
-    "planner changes preview [ID] --select ID[,ID...] | --all",
-    "Return the exact selected diff and an identity object with both confirmed revisions.",
+    "planner changes preview --select GROUP_ID[,GROUP_ID...] | --all",
+    "Preview the combined diff. The required array lists additional prerequisites. Review them before applying. The returned identity includes every group in the plan, the workspace and draft revisions, and the command ID.",
   ],
   "changes apply": [
-    "planner changes apply [ID] --select ID[,ID...] --draft-revision D --base-revision R",
-    "Apply explicitly selected groups at the confirmed draft and workspace revisions. --all is an explicit selection. Use --file to pass the identity returned by preview for an exact retry.",
+    "planner changes apply --file preview.json",
+    "Apply the groups approved in the saved preview or its identity, including their pending prerequisites. Unselected groups stay pending. Reuse the same file after a lost response.",
   ],
   "changes discard": [
-    "planner changes discard [ID]",
-    "Close the staged file without altering workspace items and records.",
+    "planner changes discard BATCH_ID --context observed.json",
+    "Withdraw the pending portion of a batch using a saved changes list or batch detail.",
   ],
 };
 
@@ -166,13 +186,12 @@ const statusHelp =
   "Exit status: 0 success, 2 invalid input, 3 access denied, 4 conflict, 5 connection or service failure.";
 
 export function help(topic) {
-  const entry = Object.hasOwn(topics, topic)
-    ? topics[topic]
-    : topic.startsWith("config auth set ")
-      ? topics["config auth set"]
-      : undefined;
-  if (entry) {
-    return entry.join("\n\n") + "\n\n" + statusHelp;
+  const words = topic.split(" ");
+  while (words.length) {
+    const name = words.join(" ");
+    if (Object.hasOwn(topics, name))
+      return topics[name].join("\n\n") + "\n\n" + statusHelp;
+    words.pop();
   }
   return `planner — query and update your self-hosted Personal Planner workspace
 
@@ -184,13 +203,13 @@ Connect:
   planner agent init [DIRECTORY] Copy the workspace agent guide and memo
 
 Read:
-  overview                        Read the current Markdown workspace overview
+  overview                        Read confirmed plans and pending suggestions
   describe --json                Discover the server's current command schemas
   workspace [active|inbox]        Read state, time zone and the latest revision
   item <UUID>                     Open an identified item
   context <UUID>                  Read one project and its records
   record list | record show       Find recorded facts and open the full text
-  search <text>                   Find existing items before creating new ones
+  search <text> [--scope pending] Find confirmed content or pending proposals
   review [7|30]                   Review the last 7 or 30 days
   activity                        See submitted batches and undo IDs
   agent read AGENTS.md|MEMORY.md   Read the shared guide or memo
@@ -203,7 +222,7 @@ Write:
   preview [--file batch.json]     See the actual proposed patch
   apply [--file batch.json]       Commit an authorized batch
   undo <undo-id>                  Reverse an applied Agent batch
-  changes --help                  Stage changes from a short JSON intent
+  changes --help                  Query, edit, withdraw and approve shared proposals
   agent write --help              Update a shared guide or memo
 
 Use planner <command> --help for parameters. The address comes from --server,

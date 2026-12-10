@@ -1,10 +1,14 @@
+import {
+  openBatches,
+  overlay,
+  overlayRevision,
+  getChangeSet,
+} from "../server/change-overlay.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  activeChangeSet,
   changeView,
-  getChangeSet,
   loadChangeSet,
   reviewChanges,
   saveChangeDraft,
@@ -45,10 +49,13 @@ test("T23 — dates for new items do not trigger bulk rescheduling review", () =
     actions: existing.map(schedule),
   };
   const { epoch, revision } = head(db);
-  const load = (actions: typeof retime.actions) =>
+  const load = (
+    actions: typeof retime.actions,
+    replace?: { id: string; epoch: string; revision: number },
+  ) =>
     loadChangeSet(db, {
       name: "schedule.json",
-      replace: true,
+      replace,
       file: {
         format: "personal-planner.changes",
         version: 1,
@@ -65,7 +72,11 @@ test("T23 — dates for new items do not trigger bulk rescheduling review", () =
     [false, false],
   );
 
-  const bulk = load(retime.actions);
+  const bulk = load(retime.actions, {
+    id: initial.file.id,
+    epoch,
+    revision: 0,
+  });
   assert.deepEqual(bulk.draft.selected, [newItems.id]);
   assert.deepEqual(
     changeView(db, bulk).groups.map(({ risky }) => risky),
@@ -138,14 +149,14 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
   assert.deepEqual(head(db), begin);
   assert.equal(getItem(db, parent), null);
   assert.ok(!loaded.draft.selected.includes(ignored));
-  assert.equal(activeChangeSet(db)?.file.id, file.id);
+  assert.equal(openBatches(db)[0]?.file.id, file.id);
   assert.throws(
     () =>
       loadChangeSet(db, {
         name: "another.json",
         file: { ...file, id: randomUUID() },
       }),
-    failsWith("CHANGE_ALREADY_OPEN"),
+    failsWith("CHANGE_GROUP"),
   );
   assert.throws(
     () =>
@@ -166,9 +177,9 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
       }),
     failsWith("INVALID_CHANGE_FILE"),
   );
-  assert.equal(activeChangeSet(db)?.file.id, file.id);
-  const saved = saveChangeDraft(db, file.id, {
-    ...loaded.draft,
+  assert.equal(openBatches(db)[0]?.file.id, file.id);
+  const saved = saveChangeDraft(db, {
+    ...overlay(db).draft,
     selected: [childGroup, editGroup],
     edits: [
       { groupId: childGroup, action: 0, key: "title", value: "最终子项" },
@@ -185,9 +196,9 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
       { groupId: ignored, action: 0, key: "branch", value: "非法但忽略" },
     ],
   });
-  assert.equal(saved.revision, 1);
+  assert.equal(saved.revision, 2);
   assert.throws(
-    () => saveChangeDraft(db, file.id, { ...saved, revision: 0 }),
+    () => saveChangeDraft(db, { ...saved, revision: 0 }),
     failsWith("DRAFT_CHANGED"),
   );
   assert.deepEqual(head(db), begin);
@@ -220,19 +231,18 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
     commandId: randomUUID(),
     epoch: begin.epoch,
     baseRevision: head(db).revision,
-    draftRevision: 1,
+    draftRevision: overlayRevision(db),
     selected: [childGroup, editGroup],
   };
   assert.throws(
-    () => reviewChanges(db, file.id, { ...identity, draftRevision: 0 }, true),
+    () => reviewChanges(db, { ...identity, draftRevision: 0 }, true),
     failsWith("DRAFT_CHANGED"),
   );
   assert.throws(
-    () =>
-      reviewChanges(db, file.id, { ...identity, epoch: randomUUID() }, true),
+    () => reviewChanges(db, { ...identity, epoch: randomUUID() }, true),
     failsWith("WORKSPACE_RESET"),
   );
-  const preview = reviewChanges(db, file.id, identity, false);
+  const preview = reviewChanges(db, identity, false);
   assert.ok("changes" in preview);
   assert.deepEqual(preview.required, [parentGroup]);
   assert.equal(
@@ -240,8 +250,8 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
     "2026-12-15",
   );
   assert.equal(getItem(db, child), null);
-  const outcome = reviewChanges(db, file.id, identity, true);
-  assert.deepEqual(reviewChanges(db, file.id, identity, true), outcome);
+  const outcome = reviewChanges(db, preview.identity, true);
+  assert.deepEqual(reviewChanges(db, preview.identity, true), outcome);
   assert.equal(getItem(db, child)?.title, "最终子项");
   assert.equal(getItem(db, child)?.notes, "人工备注");
   assert.equal(getItem(db, present)?.title, "当前标题");
@@ -249,23 +259,38 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
   assert.equal(getItem(db, present)?.notes, "同一事项的独立备注");
   assert.equal(getRecord(db, generated)?.body, "人工报告");
   assert.equal(getItem(db, keep)?.lifecycle, "open");
-  assert.equal(activeChangeSet(db), null);
-  const executed = getChangeSet(db, file.id);
+  assert.deepEqual(
+    overlay(db).file.groups.map((g) => g.id),
+    [ignored],
+  );
+  const executed = getChangeSet(db, identity.commandId);
   assert.equal(executed.file.groups[1].actions[0].kind, "create");
-  assert.deepEqual(executed.execution?.skipped, [ignored]);
+  assert.deepEqual(executed.execution?.skipped, []);
   assert.equal(
     loadChangeSet(db, { name: "week.planner-changes.json", file }).state,
-    "applied",
+    "open",
   );
 
   const restored = openDatabase(":memory:");
   importJson(restored, exportJson(db));
   assert.deepEqual(
-    getChangeSet(restored, file.id).execution,
+    getChangeSet(restored, identity.commandId).execution,
     executed.execution,
   );
   assert.notEqual(head(restored).epoch, begin.epoch);
   assert.equal(getRecord(restored, generated)?.body, "人工报告");
+  runAgentCommand(restored, "undo", {
+    clientId: identity.clientId,
+    commandId: randomUUID(),
+    epoch: head(restored).epoch,
+    baseRevision: head(restored).revision,
+    payload: { kind: "agentUndo", targetId: outcome.undoId },
+  });
+  assert.equal(getItem(restored, child), null);
+  assert.deepEqual(
+    overlay(restored).file.groups.map((g) => g.id),
+    [ignored],
+  );
   restored.close();
 
   runAgentCommand(db, "undo", {
@@ -279,7 +304,7 @@ test("T12 T14 T22–T26 — immutable file, draft CAS, selective edits, exact co
   assert.equal(getItem(db, present)?.plannedDate, null);
   assert.equal(getRecord(db, evidence)?.body, "原始观察");
   assert.deepEqual(getRecord(db, evidence)?.links, []);
-  assert.equal(getChangeSet(db, file.id).state, "undone");
+  assert.equal(getChangeSet(db, identity.commandId).state, "undone");
   db.close();
 });
 
@@ -320,14 +345,13 @@ test("T24 — affected object conflict keeps the staged draft", () => {
     () =>
       reviewChanges(
         db,
-        file.id,
         {
           selected: [group],
           clientId: randomUUID(),
           commandId: randomUUID(),
           epoch: base.epoch,
           baseRevision: head(db).revision,
-          draftRevision: 0,
+          draftRevision: overlayRevision(db),
         },
         true,
       ),
@@ -350,7 +374,7 @@ test("T24 — affected object conflict keeps the staged draft", () => {
     commandId: randomUUID(),
     epoch: base.epoch,
     baseRevision: base.revision,
-    draftRevision: 0,
+    draftRevision: overlayRevision(db),
     submit: true,
     edits: [
       {
@@ -363,14 +387,14 @@ test("T24 — affected object conflict keeps the staged draft", () => {
     ],
   };
   assert.equal(getItem(db, id)?.title, "设备上的新标题");
-  assert.equal(activeChangeSet(db)?.file.id, file.id);
-  const outcome = syncChangeReview(db, file.id, input);
+  assert.equal(openBatches(db)[0]?.file.id, file.id);
+  const outcome = syncChangeReview(db, input);
   assert.equal(outcome.applied?.patch.items[0].title, "人工复核后的标题");
   assert.equal(outcome.appliedGroups, 1);
-  assert.deepEqual(syncChangeReview(db, file.id, input), outcome);
+  assert.deepEqual(syncChangeReview(db, input), outcome);
   assert.throws(
-    () => syncChangeReview(db, file.id, { ...input, commandId: randomUUID() }),
-    failsWith("CHANGE_CLOSED"),
+    () => syncChangeReview(db, { ...input, commandId: randomUUID() }),
+    failsWith("DRAFT_CHANGED"),
   );
   assert.equal(head(db).revision, outcome.applied?.revision);
   db.close();
@@ -450,23 +474,23 @@ test("Release — independent edits, effective group counts and source revisions
     selected: [group, empty],
     clientId: randomUUID(),
     commandId: randomUUID(),
-    draftRevision: 0,
+    draftRevision: overlayRevision(db),
   };
   assert.throws(
-    () => reviewChanges(db, file.id, { ...input, selected: [ignored] }, false),
+    () => reviewChanges(db, { ...input, selected: [ignored] }, false),
     failsWith("SOURCE_CHANGED"),
   );
   assert.throws(
-    () => reviewChanges(db, file.id, { ...input, selected: [empty] }, true),
+    () => reviewChanges(db, { ...input, selected: [empty] }, true),
     failsWith("CHANGE_EMPTY"),
   );
-  const preview = reviewChanges(db, file.id, input, false);
+  const preview = reviewChanges(db, input, false);
   assert.ok("changes" in preview);
   assert.deepEqual(preview.selected, [group]);
-  const result = reviewChanges(db, file.id, input, true);
+  const result = reviewChanges(db, input, true);
   assert.equal(getItem(db, item)?.notes, "更新了备注");
   assert.equal(getItem(db, item)?.plannedDate, "2026-12-07");
-  assert.deepEqual(reviewChanges(db, file.id, input, true), result);
+  assert.deepEqual(reviewChanges(db, input, true), result);
   db.close();
 });
 
@@ -521,7 +545,7 @@ test("Release — review link targets can use selected creations and keep prior 
     epoch: initial.epoch,
     clientId: randomUUID(),
     commandId: randomUUID(),
-    draftRevision: 0,
+    draftRevision: overlayRevision(db),
     submit: false,
     selected: [recordsGroup],
     edits: [
@@ -535,17 +559,17 @@ test("Release — review link targets can use selected creations and keep prior 
       { groupId: recordsGroup, action: 1, key: "role", value: "related" },
     ],
   };
-  const blocked = syncChangeReview(db, file.id, input);
+  const blocked = syncChangeReview(db, input);
   assert.equal(blocked.error?.code, "CHANGE_DEPENDENCY");
-  assert.equal(blocked.draft.revision, 1);
+  assert.equal(blocked.draft.revision, 2);
   assert.equal(getItem(db, created), null);
   const select = {
     ...input,
     commandId: randomUUID(),
-    draftRevision: 1,
+    draftRevision: overlayRevision(db),
     selected: [recordsGroup, projectGroup],
   };
-  const { preview, draft } = syncChangeReview(db, file.id, select);
+  const { preview, draft } = syncChangeReview(db, select);
   assert.ok(preview);
   assert.match(
     preview.changes
@@ -554,7 +578,7 @@ test("Release — review link targets can use selected creations and keep prior 
     /另一台架 \/ 台架（派生）/,
   );
   assert.equal(getRecord(db, evidence)?.links.length, 1);
-  const { applied } = syncChangeReview(db, file.id, {
+  const { applied } = syncChangeReview(db, {
     ...select,
     commandId: randomUUID(),
     draftRevision: draft.revision,
@@ -608,13 +632,12 @@ test("Release — changes in branch membership invalidate a destructive preview"
     () =>
       reviewChanges(
         db,
-        file.id,
         {
           clientId: randomUUID(),
           commandId: randomUUID(),
           epoch: previous.epoch,
           baseRevision: previous.revision,
-          draftRevision: 0,
+          draftRevision: overlayRevision(db),
           selected: [group],
         },
         true,

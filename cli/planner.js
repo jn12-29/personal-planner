@@ -162,13 +162,14 @@ function readChangeJson(file, label) {
 function readChangeContext(file) {
   if (file === undefined) return undefined;
   if (file === "-") usage("Save the workspace context to a JSON file.");
-  const { epoch, revision } =
-    readChangeJson(file, "The workspace context") ?? {};
+  const view = readChangeJson(file, "The workspace context");
+  const { epoch, revision } = view.workspace ?? view;
+  const { reviewRevision } = view;
   if (!epoch || !Number.isSafeInteger(revision))
     usage(
       "Use a JSON context with epoch and revision from planner workspace or planner context.",
     );
-  return { epoch, revision };
+  return { epoch, revision, reviewRevision };
 }
 
 function saveRetryFile(id, payload) {
@@ -249,11 +250,11 @@ try {
       date: { type: "string" },
       "remind-on-home": { type: "boolean" },
       stdin: { type: "boolean" },
+      group: { type: "string" },
+      action: { type: "string" },
       select: { type: "string" },
       all: { type: "boolean" },
-      replace: { type: "boolean" },
-      "draft-revision": { type: "string" },
-      "base-revision": { type: "string" },
+      replace: { type: "string" },
       "base-version": { type: "string" },
     },
   });
@@ -366,6 +367,24 @@ try {
       result = await send("/describe");
     } else if (command === "changes" && !extra.length) {
       const root = "/changes";
+      function observed(batchId) {
+        if (!values.context)
+          usage(
+            "Pass --context with the saved changes list, changes show or pending content you read.",
+          );
+        const view = readChangeJson(values.context, "The review context");
+        const epoch = view.epoch ?? view.workspace?.epoch;
+        const revision = batchId
+          ? view.file?.id === batchId
+            ? view.draft?.revision
+            : view.batches?.find((b) => b.id === batchId)?.revision
+          : view.reviewRevision;
+        if (!epoch || !Number.isSafeInteger(revision))
+          usage(
+            "The saved context must identify the observed review or batch revision.",
+          );
+        return { epoch, revision };
+      }
       if (operation === "load") {
         if (
           values.file ? argument || values.context || values.replace : !argument
@@ -380,7 +399,9 @@ try {
               name: argument === "-" ? "stdin.json" : basename(argument),
               intent: readChangeJson(argument, "The change intent"),
               context: readChangeContext(values.context),
-              replace: values.replace ?? false,
+              replace: values.replace
+                ? { id: values.replace, ...observed(values.replace) }
+                : undefined,
             };
         try {
           result = await send(root + "/load", payload);
@@ -396,64 +417,59 @@ try {
             { retryFile },
           );
         }
-      } else if (["show", "preview", "apply", "discard"].includes(operation)) {
-        const current = argument
-          ? { id: argument }
-          : await send(root + "/current");
-        if (!current)
-          usage(
-            "There is no open change file. Run planner changes load <file>.",
-          );
-        const path = root + "/" + encodeURIComponent(current.id);
-        const staged = await send(path);
-        if (operation === "show") result = staged;
-        else if (operation === "discard")
-          result = await send(path + "/discard", {
-            draftRevision: staged.draft.revision,
-          });
-        else if (values.file) {
-          const data = readEnvelope(values.file);
-          if (!Array.isArray(data.selected) || !data.selected.length)
-            usage("The input must explicitly identify the selected group IDs.");
-          result = await send(path + "/" + operation, data);
-        } else {
-          if (!values.select && !values.all)
-            usage("Specify --select ID[,ID...] or --all.");
-          if (values.select && values.all)
-            usage("Use either --select or --all.");
-          if (
-            operation === "apply" &&
-            (values["draft-revision"] === undefined ||
-              values["base-revision"] === undefined)
-          )
-            usage(
-              "Use the confirmed --draft-revision and --base-revision from preview, or pass its identity with --file.",
-            );
-          const revision = (value, fallback) => {
-            if (value === undefined) return fallback;
-            if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
-              usage("Revisions must be nonnegative integers.");
-            return Number(value);
-          };
-          const identity = {
-            clientId: clientId(),
-            commandId: randomUUID(),
-            epoch: staged.workspace.epoch,
-            baseRevision: revision(
-              values["base-revision"],
-              staged.workspace.revision,
-            ),
-            draftRevision: revision(
-              values["draft-revision"],
-              staged.draft.revision,
-            ),
-            selected: values.all
-              ? staged.file.groups.map((group) => group.id)
-              : values.select.split(",").map((id) => id.trim()),
-          };
-          result = await send(path + "/" + operation, identity);
-          if (operation === "preview") result = { ...result, identity };
-        }
+      } else if (operation === "list" && !argument) {
+        result = await send(root);
+      } else if (operation === "edit" && argument && values.file) {
+        result = await send(
+          root + "/content/" + encodeURIComponent(argument) + "/edit",
+          {
+            ...readChangeJson(values.file, "The field patch"),
+            ...observed(),
+          },
+        );
+      } else if (operation === "withdraw" && argument) {
+        result = await send(
+          root + "/content/" + encodeURIComponent(argument) + "/withdraw",
+          {
+            group: values.group,
+            action:
+              values.action === undefined ? undefined : Number(values.action),
+            ...observed(),
+          },
+        );
+      } else if (operation === "discard" && argument) {
+        result = await send(
+          root + "/" + encodeURIComponent(argument) + "/discard",
+          observed(argument),
+        );
+      } else if (operation === "show") {
+        result = await send(
+          root + "/" + (argument ? encodeURIComponent(argument) : "pending"),
+        );
+      } else if (
+        operation === "apply" &&
+        !argument &&
+        values.file &&
+        !values.select &&
+        !values.all
+      ) {
+        const preview = readEnvelope(values.file);
+        result = await send(root + "/apply", preview.identity ?? preview);
+      } else if (operation === "preview" && !argument && !values.file) {
+        if (Boolean(values.select) === Boolean(values.all))
+          usage("Use either --select ID[,ID...] or --all.");
+        const staged = await send(root + "/pending");
+        const identity = {
+          clientId: clientId(),
+          commandId: randomUUID(),
+          epoch: staged.workspace.epoch,
+          baseRevision: staged.workspace.revision,
+          draftRevision: staged.draft.revision,
+          selected: values.all
+            ? staged.groups.map((g) => g.id)
+            : values.select.split(",").map((id) => id.trim()),
+        };
+        result = await send(root + "/preview", identity);
       } else usage("Use planner changes --help.");
     } else if (command === "overview" && !operation) {
       result = await send(
@@ -494,7 +510,11 @@ try {
         }),
       );
     } else if (command === "item" && operation && !argument) {
-      result = await send("/items/" + encodeURIComponent(operation));
+      result = await send(
+        route("/items/" + encodeURIComponent(operation), {
+          scope: values.scope,
+        }),
+      );
     } else if (
       command === "item" &&
       ["add", "done"].includes(operation) &&
@@ -541,7 +561,11 @@ try {
       argument &&
       !extra.length
     ) {
-      result = await send("/records/" + encodeURIComponent(argument));
+      result = await send(
+        route("/records/" + encodeURIComponent(argument), {
+          scope: values.scope,
+        }),
+      );
     } else if (command === "record" && operation === "list" && !argument) {
       result = await send(
         route("/records", {

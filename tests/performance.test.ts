@@ -144,10 +144,10 @@ test("A23 T17 — service measurements with 5,000 active Items, 1,000 history an
     overviewSizes.push(Buffer.byteLength(text));
     assert.match(text, /## 远期截止[\s\S]*截止.*\n/);
     assert.ok(text.includes(far.title));
-    assert.ok(text.includes("独立待审文件 · 尚未应用"));
+    assert.ok(text.includes("未保存进计划的建议 · 尚未应用"));
     assert.ok(!text.includes(pendingChange));
     assert.ok(text.includes("## 近期记录") && text.includes("## 实际结束"));
-    assert.ok(!text.includes("未保存进计划的建议"));
+    assert.ok(!text.split("## 待审阅建议")[0].includes("未保存进计划的建议"));
     const inProgress = text.slice(
       text.indexOf("## 当前"),
       text.indexOf("## 接下来"),

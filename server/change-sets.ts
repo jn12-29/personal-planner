@@ -35,39 +35,21 @@ import type { MutationLog } from "./mutation.ts";
 import { getRecord, recordSemantic } from "./records.ts";
 import { captureStructure, checkStructure } from "./change-conflicts.ts";
 
-export function writeChangeSet(db: DatabaseSync, entry: ChangeSet) {
-  db.prepare(
-    "INSERT INTO change_sets(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-  ).run(entry.file.id, JSON.stringify(entry));
-}
-export function allChangeSets(db: DatabaseSync): ChangeSet[] {
-  return db
-    .prepare("SELECT data FROM change_sets ORDER BY id")
-    .all()
-    .map((row) => JSON.parse(String(row.data)));
-}
-export function activeChangeSet(db: DatabaseSync): ChangeSet | null {
-  const row = db
-    .prepare("SELECT data FROM change_sets WHERE state='open'")
-    .get();
-  return row ? JSON.parse(String(row.data)) : null;
-}
-export function findChangeSet(db: DatabaseSync, id: string): ChangeSet | null {
-  const row = db.prepare("SELECT data FROM change_sets WHERE id=?").get(id);
-  return row ? JSON.parse(String(row.data)) : null;
-}
-export function getChangeSet(db: DatabaseSync, id: string): ChangeSet {
-  const set = findChangeSet(db, id);
-  if (!set) throw new PlannerError(404, "NOT_FOUND", "找不到这份变更文件。");
-  return set;
-}
-
-function requireOpen(db: DatabaseSync, id: string) {
-  const set = getChangeSet(db, id);
-  if (set.state !== "open") conflict("CHANGE_CLOSED", "这份变更文件已处理。");
-  return set;
-}
-
+import {
+  actionTargets,
+  creatorId,
+  contentId,
+  checkEpoch,
+  checkRevision,
+  findChangeSet,
+  finishGroups,
+  getChangeSet,
+  groupDraft,
+  openBatches,
+  overlay,
+  pendingGroups,
+  writeChangeSet,
+} from "./change-overlay.ts";
 export function changeGroupOrder<
   Group extends Pick<ChangeGroup, "id" | "dependsOn">,
 >(file: { groups: Group[] }) {
@@ -117,6 +99,7 @@ function checkSources(
   file: ChangeFile,
   groups: ChangeGroup[],
 ) {
+  const creates = new Set(groups.flatMap((g) => g.actions.map(creatorId)));
   for (const { ref, groupId } of [
     ...file.refs.map((ref) => ({ ref, groupId: undefined })),
     ...groups.flatMap((group) =>
@@ -125,10 +108,73 @@ function checkSources(
   ]) {
     const source =
       ref.type === "item" ? getItem(db, ref.id) : getRecord(db, ref.id);
+    if (!source && ref.revision === 0 && creates.has(ref.id)) continue;
     if (!source || source.deletedAt || source.revision !== ref.revision)
       conflict("SOURCE_CHANGED", "引用的来源已变动，请重新读取后生成。", {
         groupId,
       });
+  }
+}
+
+function alreadySatisfied(db: DatabaseSync, action: AgentAction) {
+  switch (action.kind) {
+    case "recordTrash":
+    case "recordRestore": {
+      const record = getRecord(db, action.id);
+      return (
+        !!record &&
+        Boolean(record.deletedAt) === (action.kind === "recordTrash")
+      );
+    }
+    case "wait":
+    case "resume":
+    case "complete":
+    case "cancel":
+    case "trash":
+    case "restore":
+    case "repeat":
+    case "move": {
+      const item = getItem(db, action.id);
+      if (!item) return false;
+      if (action.kind === "trash")
+        return !!item.deletedAt && !action.repeatPolicy;
+      if (item.deletedAt) return false;
+      switch (action.kind) {
+        case "wait":
+          return item.lifecycle === "waiting";
+        case "resume":
+          return item.lifecycle === "open";
+        case "complete":
+          return (
+            item.lifecycle === "done" &&
+            !item.recurrence &&
+            !action.repeatPolicy
+          );
+        case "cancel":
+          return (
+            item.lifecycle === "cancelled" &&
+            !item.recurrence &&
+            !action.repeatPolicy
+          );
+        case "restore":
+          return item.lifecycle === "open" || item.lifecycle === "waiting";
+        case "repeat":
+          return equal(item.recurrence, action.rule);
+        case "move":
+          return (
+            !action.order &&
+            action.beforeId === undefined &&
+            (action.parentId === undefined ||
+              action.parentId === item.parentId) &&
+            (action.attention ??
+              (action.parentId && item.attention === "inbox"
+                ? "none"
+                : item.attention)) === item.attention
+          );
+      }
+    }
+    default:
+      return false;
   }
 }
 
@@ -149,7 +195,22 @@ function inspect(
     },
     changed,
     (mutation, original) => {
+      if (alreadySatisfied(db, original)) return null;
       let action = original;
+      if (original.kind === "recordCreate") {
+        action = {
+          ...original,
+          refs: original.refs.map((ref) => {
+            const delta =
+              ref.type === "item"
+                ? mutation.itemChanges.get(ref.id)
+                : mutation.recordChanges.get(ref.id);
+            return ref.revision === 0 && delta?.before === null && delta.after
+              ? { ...ref, revision: delta.after.revision }
+              : ref;
+          }),
+        };
+      }
       if (original.kind === "update" || original.kind === "recordUpdate") {
         const change =
           original.kind === "update"
@@ -264,14 +325,37 @@ export function loadChangeSet(
     conflict("REVISION_CHANGED", "工作区已变动，请重新读取后再送审。", {
       revision: now.revision,
     });
-  const open = activeChangeSet(db);
-  if (open && !replace)
-    conflict("CHANGE_ALREADY_OPEN", "已有一份待审阅文件，可先处理或显式替换。");
-  const order = changeGroupOrder(file);
-  const before = inspectChangeFile(db, file, order);
+  const batches = openBatches(db);
+  const old = replace && getChangeSet(db, replace.id);
+  if (old && replace) {
+    checkEpoch(db, replace.epoch);
+    checkRevision(old.draft.revision, replace.revision);
+    validateRemoval(
+      db,
+      pendingGroups(old).map((g) => g.id),
+      [],
+    );
+    if (old.state !== "open") conflict("CHANGE_CLOSED", "该批次已经处理。");
+  }
+  const prior = overlay(
+    db,
+    batches.filter((b) => b.file.id !== old?.file.id),
+  );
+  const order = changeGroupOrder({
+    groups: [...prior.file.groups, ...file.groups],
+  });
+  const before = inspectChangeFile(db, file, order, prior.draft.edits);
   const excluded = riskyGroups(file, before);
   for (const group of order(file.groups.map(({ id }) => id))) {
-    if (group.dependsOn.some((id) => excluded.has(id))) excluded.add(group.id);
+    if (
+      group.dependsOn.some(
+        (id) =>
+          excluded.has(id) ||
+          (prior.file.groups.some((g) => g.id === id) &&
+            !prior.draft.selected.includes(id)),
+      )
+    )
+      excluded.add(group.id);
   }
   const selected = file.groups
     .filter(({ id }) => !excluded.has(id))
@@ -287,23 +371,32 @@ export function loadChangeSet(
     execution: null,
   };
   transaction(db, () => {
-    if (open) writeChangeSet(db, { ...open, state: "discarded" });
+    if (old)
+      finishGroups(
+        db,
+        new Set(pendingGroups(old).map((g) => g.id)),
+        "discarded",
+      );
     writeChangeSet(db, set);
   });
   return set;
 }
 
-function inspectChangeFile(
+export function inspectChangeFile(
   db: DatabaseSync,
   file: ChangeFile,
   order: (selected: string[]) => ChangeGroup[],
+  edits: ChangeEdit[],
 ) {
   const now = head(db);
-  checkSources(db, file, file.groups);
+
   const before: ChangeSet["before"] = {};
   for (const group of file.groups) {
     const resolved = order([group.id]);
-    const originalActions = resolved.flatMap((value) => value.actions);
+    checkSources(db, file, resolved);
+    const originalActions = resolved.flatMap((group) =>
+      compile(db, group, edits).map((v) => v.action),
+    );
     try {
       const { log } = inspect(
         db,
@@ -330,21 +423,27 @@ function inspectChangeFile(
   return before;
 }
 
-export function saveChangeDraft(db: DatabaseSync, id: string, input: unknown) {
+export function saveChangeDraft(db: DatabaseSync, input: unknown) {
   const parse = changeDraftSchema.safeParse(input);
   if (!parse.success) reject("INVALID_DRAFT", "审阅草稿格式无效。");
   const next = parse.data;
-  const set = requireOpen(db, id);
+  const set = overlay(db);
   if (next.revision !== set.draft.revision)
     conflict("DRAFT_CHANGED", "另一台设备刚修改了审阅草稿，请重新读取。");
   if (set.file.epoch !== head(db).epoch)
     conflict("WORKSPACE_RESET", "工作区已恢复。");
+  if (new Set(next.selected).size !== next.selected.length)
+    reject("INVALID_DRAFT", "选择包含重复变更。");
   changeGroupOrder(set.file)(next.selected);
   const groups = new Map(set.file.groups.map((group) => [group.id, group]));
   const edits = new Set<string>();
   for (const edit of next.edits) {
     const action = groups.get(edit.groupId)?.actions[edit.action];
-    if (!action || !editableKeys(action).includes(edit.key))
+    if (
+      !action ||
+      (edit.contentId && edit.contentId !== contentId(action)) ||
+      !editableKeys(action).includes(edit.key)
+    )
       reject("INVALID_DRAFT", "此命令字段不能在审阅中修改。");
     const key = edit.groupId + ":" + edit.action + ":" + edit.key;
     if (edits.has(key)) reject("INVALID_DRAFT", "草稿里有重复的字段。");
@@ -352,8 +451,22 @@ export function saveChangeDraft(db: DatabaseSync, id: string, input: unknown) {
   }
   if (equal(next, set.draft)) return set.draft;
   const draft = { ...next, revision: next.revision + 1 };
-  writeChangeSet(db, { ...set, draft });
-  return draft;
+  transaction(db, () => {
+    for (const batch of openBatches(db)) {
+      const part = groupDraft(draft, pendingGroups(batch));
+      if (
+        !equal(part, {
+          selected: batch.draft.selected,
+          edits: batch.draft.edits,
+        })
+      )
+        writeChangeSet(db, {
+          ...batch,
+          draft: { ...part, revision: batch.draft.revision + 1 },
+        });
+    }
+  });
+  return overlay(db).draft;
 }
 
 function entity(db: DatabaseSync, action: AgentAction) {
@@ -364,6 +477,7 @@ function props(value: unknown): Record<string, unknown> {
   return (value ?? {}) as Record<string, unknown>;
 }
 function plain(value: unknown): EditValue {
+  if (Array.isArray(value)) return value;
   return typeof value === "string" ||
     typeof value === "number" ||
     typeof value === "boolean"
@@ -407,7 +521,11 @@ function currentValue(
   return plain(props(current)[key]);
 }
 
-function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
+export function compile(
+  db: DatabaseSync,
+  group: ChangeGroup,
+  edits: ChangeEdit[],
+) {
   const actions: { action: AgentAction; index: number }[] = [];
   group.actions.forEach((original, index) => {
     const relevant = edits.filter(
@@ -481,8 +599,11 @@ function compile(db: DatabaseSync, group: ChangeGroup, edits: ChangeEdit[]) {
 export function changeView(db: DatabaseSync, set: ChangeSet) {
   const { before, loadHash: _loadHash, ...visible } = set;
   const risky = riskyGroups(set.file, before);
-  const order = changeGroupOrder(set.file);
-  const groups = set.file.groups.map((group) => {
+  const workspace = overlay(db);
+  const order = changeGroupOrder(workspace.file);
+  const groups = (
+    set.state === "open" ? pendingGroups(set) : set.file.groups
+  ).map((group) => {
     const members = group.actions.map((action, index) => {
       const current = entity(db, action);
       const fields: ChangeField[] = editableKeys(action).map((key) => ({
@@ -503,7 +624,7 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
       return {
         index,
         kind: action.kind,
-        id: action.id,
+        id: contentId(action),
         title: current
           ? "title" in current
             ? current.title
@@ -526,9 +647,24 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
     return {
       id: group.id,
       title: group.title,
-      reason: group.reason,
-      dependsOn: group.dependsOn,
-      required: order([group.id]).map(({ id }) => id),
+      reason: [group.batchReason, group.reason].filter(Boolean).join("\n"),
+      dependsOn:
+        set.state === "open"
+          ? workspace.file.groups.find((g) => g.id === group.id)!.dependsOn
+          : group.dependsOn,
+      required:
+        set.state === "open" ? order([group.id]).map(({ id }) => id) : [],
+      refs: [
+        ...new Map(
+          [
+            ...set.file.refs,
+            ...(group.refs ?? []),
+            ...group.actions.flatMap((a) =>
+              a.kind === "recordCreate" ? a.refs : [],
+            ),
+          ].map((ref) => [ref.type + ref.id, ref]),
+        ).values(),
+      ],
       risky: risky.has(group.id),
       members,
       final,
@@ -540,23 +676,10 @@ export function changeView(db: DatabaseSync, set: ChangeSet) {
     ...visible,
     groups,
     workspace: now,
+    reviewRevision: workspace.draft.revision,
     stale: set.file.epoch !== now.epoch,
-    url: "/?changes=" + set.file.id,
+    url: "/?changes=" + (set.approval ? set.file.id : "pending"),
   };
-}
-
-function actionTargets(action: AgentAction): string[] {
-  return [
-    ...(action.kind !== "create" && !action.kind.startsWith("record")
-      ? [action.id]
-      : []),
-    ...("parentId" in action && action.parentId ? [action.parentId] : []),
-    ...(action.kind === "move" && action.beforeId ? [action.beforeId] : []),
-    ...(action.kind === "recordCreate"
-      ? action.links.map(({ itemId }) => itemId)
-      : []),
-    ...(action.kind === "recordLink" && action.role ? [action.itemId] : []),
-  ];
 }
 
 function reviewPlan(db: DatabaseSync, set: ChangeSet, selected: string[]) {
@@ -567,7 +690,8 @@ function reviewPlan(db: DatabaseSync, set: ChangeSet, selected: string[]) {
   const newItems = new Map<string, string>();
   for (const group of set.file.groups)
     for (const action of group.actions) {
-      if (action.kind === "create") newItems.set(action.id, group.id);
+      if (action.kind === "create" || action.kind === "recordCreate")
+        newItems.set(action.id, group.id);
       if (action.kind === "copy") newItems.set(action.newId, group.id);
     }
   const edges = new Map(
@@ -637,7 +761,6 @@ function reportActionError(
 
 export function reviewChanges(
   db: DatabaseSync,
-  id: string,
   input: unknown,
   apply: boolean,
   submittedDraftRevision?: number,
@@ -645,7 +768,10 @@ export function reviewChanges(
   const parsed = changeSelectionSchema.safeParse(input);
   if (!parsed.success) reject("CHANGE_SELECTION", "需明确选择要处理的变更组。");
   const selection = parsed.data;
-  const set = getChangeSet(db, id);
+  const previous = findChangeSet(db, selection.commandId);
+  if (previous && !previous.approval)
+    conflict("COMMAND_ID_REUSED", "审批 ID 已使用。");
+  const set = previous?.approval ? previous : overlay(db);
   const now = head(db);
   if (selection.epoch !== now.epoch || set.file.epoch !== now.epoch)
     conflict("WORKSPACE_RESET", "工作区已恢复，请重新生成文件。");
@@ -665,7 +791,7 @@ export function reviewChanges(
           set.execution.actions,
         ),
       );
-    conflict("CHANGE_CLOSED", "这份变更文件已处理。");
+    conflict("CHANGE_CLOSED", "这次审批已处理。");
   }
   if (draftRevision !== set.draft.revision)
     conflict("DRAFT_CHANGED", "审阅草稿已更改，请重新读取当前内容。");
@@ -674,6 +800,83 @@ export function reviewChanges(
       revision: now.revision,
     });
   const plan = reviewPlan(db, set, selected);
+  const approved = new Set(selected);
+  const required = plan
+    .map(({ group }) => group.id)
+    .filter((id) => !approved.has(id));
+  if (apply && required.length)
+    reject("CHANGE_DEPENDENCY", "请一并确认前置组后再应用变更。", {
+      groupId: required[0],
+    });
+  const batches = openBatches(db);
+  const owners = new Map(
+    batches.flatMap((batch) =>
+      pendingGroups(batch).map((g) => [g.id, batch] as const),
+    ),
+  );
+  for (const { group } of plan) {
+    const batch = owners.get(group.id)!;
+    const original = batch.file.groups.find((g) => g.id === group.id)!;
+    for (const dep of original.dependsOn) {
+      const approval = batch.resolvedBy?.[dep];
+      if (approval && getChangeSet(db, approval).state === "undone")
+        conflict("CHANGE_DEPENDENCY", "前置变更已撤销，请重新核对此建议。", {
+          groupId: group.id,
+        });
+    }
+  }
+  const writes = new Map<string, { group: string; value: unknown }>();
+  const order = changeGroupOrder(set.file);
+  for (const { group, actions } of plan) {
+    const dependencies = new Set(order([group.id]).map((g) => g.id));
+    for (const { action } of actions) {
+      const fields =
+        action.kind === "recordLink"
+          ? { ["link:" + action.itemId]: action.role }
+          : action.kind === "copy"
+            ? {}
+            : [
+                  "complete",
+                  "cancel",
+                  "restore",
+                  "wait",
+                  "resume",
+                  "trash",
+                  "recordTrash",
+                  "recordRestore",
+                ].includes(action.kind)
+              ? { status: action.kind }
+              : "fields" in action
+                ? action.fields
+                : action;
+      for (const [field, value] of Object.entries(fields)) {
+        if (["kind", "id", "base"].includes(field)) continue;
+        const key = action.id + ":" + field;
+        const earlier = writes.get(key);
+        const humanField =
+          earlier &&
+          owners.get(earlier.group) !== owners.get(group.id) &&
+          set.draft.edits.some(
+            (e) =>
+              e.groupId === earlier.group &&
+              e.key === field &&
+              set.file.groups.find((g) => g.id === e.groupId)?.actions[e.action]
+                .id === action.id,
+          );
+        if (
+          earlier &&
+          (!dependencies.has(earlier.group) || humanField) &&
+          !equal(earlier.value, value)
+        )
+          conflict(
+            "PROPOSAL_CONFLICT",
+            "所选变更对同一字段提出不同值，请编辑或分别审阅。",
+            { groupId: group.id, field },
+          );
+        writes.set(key, { group: group.id, value });
+      }
+    }
+  }
   checkSources(
     db,
     set.file,
@@ -684,15 +887,17 @@ export function reviewChanges(
   );
   if (!actions.length) reject("CHANGE_EMPTY", "所选组没有待应用的变更。");
   if (now.revision !== set.file.baseRevision)
-    for (const { action, group } of actions)
+    for (const { action, group } of actions) {
+      if (alreadySatisfied(db, action)) continue;
       checkStructure(
         db,
         action,
         set.before[group.id],
         identity.baseRevision,
-        set.file.baseRevision,
+        owners.get(group.id)!.file.baseRevision,
         group.id,
       );
+    }
 
   const executionIdentity = { ...identity, baseRevision: now.revision };
   const command = toEnvelope(
@@ -718,11 +923,13 @@ export function reviewChanges(
     return {
       ...checked.result,
       undoId: null,
-      id,
       selected: groups,
-      required: plan
-        .map(({ group }) => group.id)
-        .filter((group) => !selected.includes(group)),
+      required,
+      identity: {
+        ...selection,
+        baseRevision: now.revision,
+        selected: plan.map(({ group }) => group.id),
+      },
       dependencies: plan
         .filter(({ group }) => group.dependsOn.length)
         .map(({ group }) => ({
@@ -740,8 +947,25 @@ export function reviewChanges(
     toEnvelope(set.file, executionIdentity, final),
     (applied: CommandResult) => {
       if (!applied.undoId) reject("CHANGE_EMPTY", "所选命令没有改变任何内容。");
+      finishGroups(
+        db,
+        new Set(plan.map(({ group }) => group.id)),
+        "applied",
+        selection.commandId,
+        applied.revision,
+      );
       writeChangeSet(db, {
         ...set,
+        approval: true,
+        loadedAt: new Date().toISOString(),
+        file: {
+          ...set.file,
+          id: selection.commandId,
+          groups: plan.map(({ group }) => group),
+        },
+        before: Object.fromEntries(
+          plan.map(({ group }) => [group.id, set.before[group.id]]),
+        ),
         state: "applied",
         execution: {
           identity: selection,
@@ -750,7 +974,8 @@ export function reviewChanges(
           undoId: applied.undoId,
           commandBaseRevision: now.revision,
           submittedDraftRevision,
-          skipped: set.file.groups
+          skipped: plan
+            .map(({ group }) => group)
             .map(({ id }) => id)
             .filter((id) => !effective.has(id)),
           editedGroups: groups.filter((id) =>
@@ -762,15 +987,23 @@ export function reviewChanges(
   );
 }
 
+function compareEdits(a: ChangeEdit, b: ChangeEdit) {
+  return (
+    a.groupId.localeCompare(b.groupId) ||
+    a.action - b.action ||
+    a.key.localeCompare(b.key)
+  );
+}
+
 export function syncChangeReview(
   db: DatabaseSync,
-  id: string,
   input: unknown,
 ): ChangeReviewResponse {
   const parsed = changeReviewSchema.safeParse(input);
   if (!parsed.success) reject("INVALID_DRAFT", "审阅草稿或提交身份无效。");
   const { submit, edits, ...request } = parsed.data;
-  const set = getChangeSet(db, id);
+  const prior = findChangeSet(db, request.commandId);
+  const set = prior?.approval ? prior : overlay(db);
   if (request.epoch !== head(db).epoch || request.epoch !== set.file.epoch)
     conflict("WORKSPACE_RESET", "工作区已恢复。");
   if (set.state !== "open") {
@@ -779,7 +1012,10 @@ export function syncChangeReview(
       submit &&
       execution &&
       request.draftRevision === execution.submittedDraftRevision &&
-      equal(edits, set.draft.edits) &&
+      equal(
+        [...edits].sort(compareEdits),
+        [...set.draft.edits].sort(compareEdits),
+      ) &&
       equal(
         { ...request, draftRevision: set.draft.revision },
         execution.identity,
@@ -787,13 +1023,13 @@ export function syncChangeReview(
     ) {
       return {
         draft: set.draft,
-        applied: reviewChanges(db, id, execution.identity, true),
+        applied: reviewChanges(db, execution.identity, true),
         appliedGroups: execution.groups.length,
       };
     }
-    conflict("CHANGE_CLOSED", "这份变更文件已处理。");
+    conflict("CHANGE_CLOSED", "这次审批已处理。");
   }
-  const draft = saveChangeDraft(db, id, {
+  const draft = saveChangeDraft(db, {
     revision: request.draftRevision,
     edits,
     selected: request.selected,
@@ -802,20 +1038,15 @@ export function syncChangeReview(
   const identity = { ...request, draftRevision: draft.revision };
   try {
     if (submit) {
-      const applied = reviewChanges(
-        db,
-        id,
-        identity,
-        true,
-        request.draftRevision,
-      );
+      const applied = reviewChanges(db, identity, true, request.draftRevision);
       return {
         draft,
         applied,
-        appliedGroups: getChangeSet(db, id).execution!.groups.length,
+        appliedGroups: getChangeSet(db, identity.commandId).execution!.groups
+          .length,
       };
     }
-    const result = reviewChanges(db, id, identity, false);
+    const result = reviewChanges(db, identity, false);
     if ("changes" in result) return { draft, preview: result };
     throw new Error("Expected change preview");
   } catch (error) {
@@ -824,17 +1055,70 @@ export function syncChangeReview(
   }
 }
 
+function validateRemoval(
+  db: DatabaseSync,
+  ids: string[],
+  confirmedEdits: ChangeEdit[],
+) {
+  const set = overlay(db);
+  const removed = new Set(ids);
+  if (
+    !equal(
+      set.draft.edits.filter((e) => removed.has(e.groupId)).sort(compareEdits),
+      [...confirmedEdits].sort(compareEdits),
+    )
+  )
+    conflict("HUMAN_EDITS", "待撤回的内容含有人工编辑，请在网页中处理。");
+  const owners = new Set(
+    set.file.groups
+      .filter((g) => removed.has(g.id))
+      .flatMap((g) =>
+        g.actions.flatMap((a) =>
+          a.kind === "create" || a.kind === "recordCreate"
+            ? [a.id]
+            : a.kind === "copy"
+              ? [a.newId]
+              : [],
+        ),
+      ),
+  );
+  for (const g of set.file.groups.filter((g) => !removed.has(g.id))) {
+    const dependentEdit = set.draft.edits.some(
+      (e) =>
+        e.groupId === g.id &&
+        ((["parentId", "beforeId", "itemId"].includes(e.key) &&
+          typeof e.value === "string" &&
+          owners.has(e.value)) ||
+          (Array.isArray(e.value) &&
+            e.value.some((link) => owners.has(link.itemId)))),
+    );
+    if (
+      dependentEdit ||
+      g.dependsOn.some((id) => removed.has(id)) ||
+      g.actions.some((a) => actionTargets(a).some((id) => owners.has(id)))
+    )
+      conflict(
+        "CHANGE_DEPENDENCY",
+        "请先处理引用这些内容的「" + g.title + "」。",
+      );
+  }
+}
 export function discardChanges(
   db: DatabaseSync,
-  id: string,
-  draftRevision: number,
+  ids: string[],
+  revision: number,
+  confirmedEdits: ChangeEdit[] = [],
 ) {
-  const set = requireOpen(db, id);
-  if (set.draft.revision !== draftRevision)
-    conflict("DRAFT_CHANGED", "审阅草稿已更改，请重新读取。");
-  const discarded: ChangeSet = { ...set, state: "discarded" };
-  writeChangeSet(db, discarded);
-  return discarded;
+  const set = overlay(db);
+  checkRevision(set.draft.revision, revision);
+  if (
+    !ids.length ||
+    ids.some((id) => !set.file.groups.some((g) => g.id === id))
+  )
+    reject("CHANGE_SELECTION", "请选择待审变更。");
+  validateRemoval(db, ids, confirmedEdits);
+  transaction(db, () => finishGroups(db, new Set(ids), "discarded"));
+  return { discarded: ids };
 }
 function difference(db: DatabaseSync, log: MutationLog): ChangeDifference[] {
   const itemName = (
@@ -911,6 +1195,7 @@ function difference(db: DatabaseSync, log: MutationLog): ChangeDifference[] {
         fields.push({ field, before: value(a), after: value(b) });
     };
     add("正文", before?.body, after?.body);
+    add("首页提醒", before?.remindOnHome, after?.remindOnHome);
     const status = (record: PlannerRecord | null) =>
       record
         ? record.deletedAt

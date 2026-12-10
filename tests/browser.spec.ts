@@ -943,7 +943,9 @@ test("agent documents — settings edit persists and protects a newer version", 
   );
   const command = page.getByRole("textbox", { name: "CLI 连接命令" });
   await expect(command).toHaveValue(`planner config --server "${host.origin}"`);
-  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", { value: undefined }),
+  );
   await activate(page.getByRole("button", { name: "复制命令", exact: true }));
   await expect(command).toBeFocused();
   await activate(page.getByRole("button", { name: "AGENTS.md", exact: true }));
@@ -1891,38 +1893,35 @@ test("A12 — month agenda follows the visible month and date edits", async ({
   const snapshot = await (
     await page.request.get(host.origin + "/api/bootstrap")
   ).json();
-  const response = await page.request.post(
-    host.origin + "/api/agent/apply",
-    {
-      headers: { Origin: host.origin },
-      data: {
-        clientId: randomUUID(),
-        commandId: randomUUID(),
-        epoch: snapshot.epoch,
-        baseRevision: snapshot.revision,
-        payload: {
-          kind: "agentBatch",
-          summary: "Prepare month agenda fixtures",
-          actions: [
-            ["月初计划", day, day],
-            ["月中计划", later, null],
-            ["下月计划", next, null],
-          ].flatMap(([title, plannedDate, dueDate]) => {
-            const id = randomUUID();
-            return [
-              { kind: "create", id, title },
-              {
-                kind: "update",
-                id,
-                fields: { plannedDate, dueDate },
-                base: { plannedDate: null, dueDate: null },
-              },
-            ];
-          }),
-        },
+  const response = await page.request.post(host.origin + "/api/agent/apply", {
+    headers: { Origin: host.origin },
+    data: {
+      clientId: randomUUID(),
+      commandId: randomUUID(),
+      epoch: snapshot.epoch,
+      baseRevision: snapshot.revision,
+      payload: {
+        kind: "agentBatch",
+        summary: "Prepare month agenda fixtures",
+        actions: [
+          ["月初计划", day, day],
+          ["月中计划", later, null],
+          ["下月计划", next, null],
+        ].flatMap(([title, plannedDate, dueDate]) => {
+          const id = randomUUID();
+          return [
+            { kind: "create", id, title },
+            {
+              kind: "update",
+              id,
+              fields: { plannedDate, dueDate },
+              base: { plannedDate: null, dueDate: null },
+            },
+          ];
+        }),
       },
     },
-  );
+  });
   expect(response.ok(), await response.text()).toBeTruthy();
   await page.reload();
   await activateControl(nav(page, "日程"));
@@ -2096,11 +2095,11 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   const [createdItem, createdRecord] = file.groups[0].actions;
   const future = createdItem.id;
   const newRecord = createdRecord.id;
-  expect(staged.url).toBe("/?changes=" + file.id);
+  expect(staged.url).toBe("/?changes=pending");
   expect((await start()).revision).toBe(before.revision);
-  const changeLink = page.getByRole("button", { name: /审阅变更文件/ });
+  const changeLink = page.getByRole("button", { name: /待审阅/ });
   await activate(changeLink);
-  const panel = page.getByRole("dialog", { name: "审阅变更文件" });
+  const panel = page.getByRole("dialog", { name: "审阅变更" });
   const add = panel
     .locator(".change-group")
     .filter({ hasText: "添加阅读与记录" });
@@ -2174,7 +2173,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
   const other = await browser.newContext({ timezoneId: "Asia/Shanghai" });
   try {
     const second = await other.newPage();
-    await second.goto(host.origin + "/?changes=" + file.id);
+    await second.goto(host.origin + "/?changes=pending");
     await expect(
       second.getByRole("button", { name: "编辑截止日", exact: true }),
     ).toHaveText(due);
@@ -2234,7 +2233,7 @@ test("T12 T22–T26 — CLI loads a file and web edits, selects, applies and und
     panel.getByRole("button", { name: "撤销这批修改", exact: true }),
   );
   await expect.poll(async () => (await start()).items.length).toBe(2);
-  await expect.poll(async () => (await view()).state).toBe("undone");
+  await expect.poll(async () => (await view()).groups.length).toBe(1);
 });
 
 test("T19 T20 — timeline dates, field-specific editing and undated items", async ({
@@ -2649,11 +2648,11 @@ for (const [latency, interrupted] of [
     const submits: unknown[] = [];
     const delay = () =>
       new Promise((resolve) => setTimeout(resolve, latency / 2));
-    await page.route("**" + path + id, async (route) => {
+    await page.route("**" + path + "pending", async (route) => {
       if (hideReadback) await route.abort("failed");
       else await route.continue();
     });
-    await page.route("**" + path + id + "/review", async (route) => {
+    await page.route("**" + path + "review", async (route) => {
       reviewRequests++;
       const request = route.request().postDataJSON();
       if (disconnect) {
@@ -2675,8 +2674,8 @@ for (const [latency, interrupted] of [
       }
       await route.fulfill({ response });
     });
-    await page.goto(host.origin + "/?changes=" + id);
-    const dialog = page.getByRole("dialog", { name: "审阅变更文件" });
+    await page.goto(host.origin + "/?changes=pending");
+    const dialog = page.getByRole("dialog", { name: "审阅变更" });
     const group = dialog
       .locator(".change-group")
       .filter({ hasText: "例会重新安排" });
@@ -2834,7 +2833,11 @@ for (const [latency, interrupted] of [
         name: new RegExp("项目例会.*" + finalPlan + ".*计划日"),
       }),
     ).toBeVisible();
-    await page.goto(host.origin + "/?changes=" + id);
+    await page.goto(
+      host.origin +
+        "/?changes=" +
+        (submits[0] as { commandId: string }).commandId,
+    );
     await activateControl(dialog.getByRole("button", { name: "撤销这批修改" }));
     await expect
       .poll(
@@ -2900,8 +2903,8 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
     fields: { title: "另一设备修改" },
     base: { title: "会前准备" },
   });
-  await page.goto(host.origin + "/?changes=" + file);
-  const dialogue = page.getByRole("dialog", { name: "审阅变更文件" });
+  await page.goto(host.origin + "/?changes=pending");
+  const dialogue = page.getByRole("dialog", { name: "审阅变更" });
   await expect(
     dialogue.getByText(
       "生成时 会前准备 · 服务器 另一设备修改 · 拟应用 原拟标题",
@@ -2922,4 +2925,100 @@ test("Release — same-field conflict can be explicitly rebased in review", asyn
   await activateControl(apply);
   await expect(dialogue.getByText("已应用所选变更")).toBeVisible();
   expect((await boot()).items[0].title).toBe("人确认的最终标题");
+});
+
+test("shared review groups a pending project across devices and keeps a later batch after partial approval", async ({
+  page,
+  host,
+}, info) => {
+  await ready(page, host.origin);
+  const base = host.origin + "/api/agent/changes";
+  const load = async (intent: object) => {
+    const { epoch, revision, reviewRevision } = await (
+      await page.request.get(base)
+    ).json();
+    const response = await page.request.post(base + "/load", {
+      headers: { Origin: host.origin },
+      data: {
+        id: randomUUID(),
+        name: "proposal.json",
+        intent,
+        context: { epoch, revision, reviewRevision },
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).file.groups[0];
+  };
+  const project = await load({
+    title: "研究项目建议",
+    actions: [{ kind: "create", title: "秋季访谈" }],
+  });
+  await page.goto(host.origin + "/?changes=pending");
+  const panel = page.getByRole("dialog", { name: "审阅变更" });
+  const root = panel
+    .locator(".change-group")
+    .filter({ hasText: "研究项目建议" });
+  await activateControl(
+    root.getByRole("button", { name: "编辑标题", exact: true }),
+  );
+  await root
+    .getByRole("textbox", { name: "标题", exact: true })
+    .fill("秋季调研");
+  await activateControl(root.getByRole("button", { name: "完成编辑" }));
+  await expect
+    .poll(
+      async () =>
+        (await (await page.request.get(base + "/pending")).json()).groups[0]
+          .final[0].title,
+    )
+    .toBe("秋季调研");
+  const child = await load({
+    title: "准备访谈",
+    actions: [
+      {
+        kind: "create",
+        title: "复核笔记",
+        parent: { id: project.actions[0].id },
+        dueDate: "2027-02-01",
+      },
+    ],
+  });
+  await load({
+    title: "下次讨论",
+    actions: [{ kind: "recordCreate", body: "下次讨论参考材料" }],
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(
+    panel.getByRole("heading", { name: "秋季调研", exact: true }),
+  ).toBeVisible();
+  await expect(panel.getByText("需要同时应用 研究项目建议")).toBeVisible();
+  const other = panel.getByRole("checkbox", { name: "下次讨论" });
+  await activateControl(other);
+  const parentBox = panel.getByRole("checkbox", {
+    name: "研究项目建议",
+    exact: true,
+  });
+  const childBox = panel.getByRole("checkbox", { name: "准备访谈" });
+  await activateControl(parentBox);
+  await expect(childBox).not.toBeChecked();
+  await activateControl(childBox);
+  await expect(parentBox).toBeChecked();
+  const apply = panel.getByRole("button", { name: "应用所选变更（2）" });
+  await expect(apply).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("shared-review.png") });
+  await activateControl(apply);
+  await expect(panel.getByText("已应用所选变更")).toBeVisible();
+  await activateControl(panel.getByRole("button", { name: "关闭" }));
+  await expect(page.getByRole("button", { name: "待审阅 1" })).toBeVisible();
+  const remaining = await (await page.request.get(base + "/pending")).json();
+  expect(remaining.groups.map((g: { title: string }) => g.title)).toEqual([
+    "下次讨论",
+  ]);
+  expect(remaining.draft.selected).toEqual([]);
+  const item = await (
+    await page.request.get(
+      host.origin + "/api/agent/items/" + child.actions[0].id,
+    )
+  ).json();
+  expect(item.item.parentId).toBe(project.actions[0].id);
 });
