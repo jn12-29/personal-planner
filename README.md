@@ -1,12 +1,19 @@
 # Personal Planner
 
+> [!IMPORTANT]
+> 本仓库已归档，保留 4.0.0 及此前版本的源码和发行包。Planner 的开发与维护已转至 [Personal Workspace](https://github.com/jn12-29/personal-workspace)。
+>
+> Planner 仍可独立运行。安装或升级请阅读 [Planner 使用说明](https://github.com/jn12-29/personal-workspace/tree/main/apps/planner) 和 [备份与恢复指南](https://github.com/jn12-29/personal-workspace/blob/main/apps/planner/docs/OPERATIONS.md)。下载时请选择 [Releases](https://github.com/jn12-29/personal-workspace/releases) 中以 `planner-v` 开头的版本。请在[新仓库提交问题](https://github.com/jn12-29/personal-workspace/issues)。
+>
+> Development continues in [Personal Workspace](https://github.com/jn12-29/personal-workspace). Planner remains available as a standalone application.
+
 在自己的 Mac 上运行的单用户规划工具。用「随想记」保存想法与进展，用事项树拆解项目，用时间线查看计划、截止和跟进。外部 Shell Agent 可以读取同一工作区，并把建议交给你在网页审阅。
 
 Personal Planner is a self-hosted, single-user workspace for tasks, notes and schedules.
 
 ![Personal Planner 规划页](docs/screenshots/desktop-plan.png)
 
-## 在 Mac 上开始使用
+## 在 Mac 上使用归档版本
 
 安装 Node.js 24 或更新版本。打开最新正式版，下载并解压 `Source code`，在解压后的目录中运行以下命令。 [最新正式版](https://github.com/jn12-29/personal-planner/releases/latest)
 
